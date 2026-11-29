@@ -53,7 +53,7 @@ export const TOUCHPOINTS: TouchpointSection[] = [
       { platform: "tiktok", label: "TikTok", channel: "social", dataSource: "公开账号最近视频及播放/互动数据", method: "公开主页 + yt-dlp 网页提取，每日自采", requires: "无需付费 Token；仅支持公开账号" },
       { platform: "x", label: "X (Twitter)", channel: "social", dataSource: "官方账号公开内容", method: "按账号核对公开索引原帖", requires: "无需 Token；覆盖已被索引的帖子。可选接入账号时间线 API" },
       { platform: "youtube", label: "YouTube", channel: "social", dataSource: "官方频道最新视频", method: "公开 Atom feed，每日采集", requires: "无需 API key；链接需指向公开频道主页" },
-      { platform: "facebook", label: "Facebook", channel: "social", dataSource: "官方主页内容", method: "按主页核对公开索引原帖", requires: "无需 Token；覆盖已被索引的帖子和视频。可选接入 Graph API" },
+      { platform: "facebook", label: "Facebook", channel: "social", dataSource: "官方主页内容", method: "读取公开主页动态，必要时核对公开索引", requires: "无需 Token；覆盖主页展示或已被索引的帖子和视频。可选接入 Graph API" },
       { platform: "linkedin", label: "LinkedIn", channel: "social", dataSource: "公司主页动态", method: "读取公司公开页展示的帖子", requires: "无需 Token；覆盖公开页提供作者与发布日期的动态。可选接入 Posts API" },
       { platform: "pinterest", label: "Pinterest", channel: "social", dataSource: "官方账号内容", method: "适配器待接入", requires: "当前会标记暂未支持" },
     ],

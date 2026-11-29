@@ -12,7 +12,7 @@ from ..util import clean_text
 from .creators import creator_credential
 from .creators.base import CreatorPost
 from .creators.x_api import XApiCreatorProvider
-from .social_discovery import indexed_public_posts, linkedin_public_posts
+from .social_discovery import facebook_public_posts, indexed_public_posts, linkedin_public_posts
 
 
 class AccountAPIError(FetchError):
@@ -164,6 +164,13 @@ def collect_api_account(conn, platform, url, link_id, website=""):
     if not token:
         if platform == "linkedin":
             return linkedin_public_posts(match[1], website)
+        if platform == "facebook":
+            try:
+                page_posts = facebook_public_posts(match[1])
+            except FetchError:
+                page_posts = None
+            if page_posts:
+                return page_posts
         known = {}
         for row in conn.execute(
             "SELECT url, raw_json FROM records WHERE source_id = 'social_accounts' AND link_id = ? "

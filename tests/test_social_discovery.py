@@ -4,11 +4,25 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs
 
-from server.connectors.social_discovery import _index_destinations, indexed_public_posts, linkedin_public_posts
+from server.connectors.social_discovery import _index_destinations, facebook_public_posts, indexed_public_posts, linkedin_public_posts
 from server.fetchers import FetchError
 
 
 class PublicIndexTests(unittest.TestCase):
+    @patch("server.connectors.social_discovery.fetch_text")
+    def test_facebook_requires_matching_permalink_actor_and_original_timestamp(self, fetch):
+        page = "https://www.facebook.com/brand"
+        node = {"__typename": "Story", "permalink_url": page + "/posts/pfbid123",
+                "creation_time": 1795792636, "actors": [{"url": page, "name": "Brand"}],
+                "comet_sections": {"content": {"story": {"message": {"text": "New post"}}}}}
+        entries = [node, {**node, "permalink_url": page + "/posts/other", "actors": [{"url": page + "x"}]},
+                   {**node, "permalink_url": page + "/posts/undated", "creation_time": None}]
+        feed = {"data": {"timeline_list_feed_units": {"edges": [{"node": n} for n in entries]}}}
+        fetch.return_value = '<script type="application/json">' + json.dumps(feed) + '</script>'
+        result = facebook_public_posts("brand")
+        self.assertEqual([(r.external_id, r.author, r.body) for r in result], [("pfbid123", "Brand", "New post")])
+        self.assertEqual(result[0].raw["date_source"], "post_creation_time")
+
     @patch("server.connectors.social_discovery.fetch_bytes_post")
     @patch("server.connectors.social_discovery.fetch_text")
     def test_reader_matches_reordered_results_and_skips_missing_links(self, reader, submit):

@@ -45,7 +45,7 @@ REGISTRY: list[ConnectorSpec] = [
     ConnectorSpec(
         id="social_accounts", name="官方社媒账号", category="social", dimension="marketing",
         tier=1, vendor="Platform API / Public Feed", sync_mode="scheduled", cadence="daily",
-        notes="按品牌配置的社媒账号链接采集公开内容。YouTube 使用 Atom feed/网页指标；Instagram 使用公开网页接口；TikTok 使用公开页面提取；X 和 Facebook 核对公开索引原帖，LinkedIn 读取公司公开主页。三者均可选用获授权的官方 API。",
+        notes="按品牌配置的社媒账号链接采集公开内容。YouTube 使用 Atom feed/网页指标；Instagram 使用公开网页接口；TikTok 使用公开页面提取；X 核对公开索引原帖，Facebook 优先读取公开主页并可查询公开索引，LinkedIn 读取公司公开主页。三者均可选用获授权的官方 API。",
         collect=social.collect_social_accounts,
     ),
     ConnectorSpec(

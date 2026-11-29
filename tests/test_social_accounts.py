@@ -329,16 +329,18 @@ class SocialAccountCollectorTests(unittest.TestCase):
         self.add_link("facebook", "https://www.facebook.com/plaudai")
         self.add_link("linkedin", "https://www.linkedin.com/company/plaud-ai/posts/?feedView=all")
 
+    @patch("server.connectors.social_api.facebook_public_posts", return_value=[])
     @patch("server.connectors.social_api.linkedin_public_posts", return_value=[])
     @patch("server.connectors.social_api.indexed_public_posts", return_value=[])
     @patch("server.connectors.social_api.creator_credential", return_value="")
-    def test_accounts_without_credentials_use_public_sources(self, credential, index, linkedin):
+    def test_accounts_without_credentials_use_public_sources(self, credential, index, linkedin, facebook):
         self.add_api_links()
         batch = collect_social_accounts(self.conn, {"id": "brand-1"})
         self.assertEqual(batch, [])
         self.assertEqual(batch.status, "ok")
         self.assertEqual(self.conn.execute("SELECT count(*) FROM links WHERE last_status='empty'").fetchone()[0], 3)
         self.assertEqual([c.args for c in index.call_args_list], [("x", "PLAUDAI", {}), ("facebook", "plaudai", {})])
+        facebook.assert_called_once_with("plaudai")
         linkedin.assert_called_once_with("plaud-ai", "")
 
     @patch("server.connectors.social_api.fetch_json")

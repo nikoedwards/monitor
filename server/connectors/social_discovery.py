@@ -75,6 +75,58 @@ def linkedin_public_posts(handle: str, website: str = "") -> PublicPosts:
     return PublicPosts(posts.values(), "范围：公司公开主页展示的动态。")
 
 
+def _timeline_nodes(value):
+    if isinstance(value, dict):
+        feed = value.get("timeline_list_feed_units")
+        if isinstance(feed, dict):
+            for edge in feed.get("edges") or []:
+                if isinstance(edge, dict) and isinstance(edge.get("node"), dict):
+                    yield edge["node"]
+            return
+        for child in value.values():
+            yield from _timeline_nodes(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _timeline_nodes(child)
+
+
+def facebook_public_posts(handle: str) -> PublicPosts:
+    page = f"https://www.facebook.com/{handle}"
+    html = fetch_text(page + "/", timeout=15)
+    posts = {}
+    for script in re.findall(r'<script\b[^>]*type=["\']application/json["\'][^>]*>(.*?)</script>', html, re.I | re.S):
+        if "timeline_list_feed_units" not in script:
+            continue
+        try:
+            data = json.loads(script)
+        except ValueError:
+            continue
+        for node in _timeline_nodes(data):
+            if node.get("__typename") != "Story":
+                continue
+            identity = _post_identity("facebook", handle, node.get("permalink_url") or "")
+            actors = node.get("actors") or []
+            if not identity or not actors or not isinstance(actors[0], dict):
+                continue
+            actor = actors[0]
+            if (actor.get("url") or "").lower().rstrip("/") != page.lower():
+                continue
+            sections = node.get("comet_sections") or {}
+            story = ((sections.get("content") or {}).get("story") or {})
+            message = clean_text((story.get("message") or {}).get("text"))
+            timestamp = node.get("creation_time")
+            if not message or not isinstance(timestamp, int) or timestamp <= 0:
+                continue
+            post_id, url = identity
+            posts[post_id] = CreatorPost(
+                platform="facebook", external_id=post_id, url=url, author=actor.get("name") or handle,
+                author_handle=handle, author_url=page, title=message[:200], body=message,
+                occurred_at=datetime.fromtimestamp(timestamp, timezone.utc).isoformat(),
+                raw={"provider": "facebook_public_page", "source_url": page, "date_source": "post_creation_time"},
+            )
+    return PublicPosts(posts.values(), "范围：Facebook 公开主页展示的原创动态。")
+
+
 def _index_destinations(links: list[str], *, report_rate_limit: bool = False) -> dict[str, str]:
     """Follow only publisher links offered by the public RSS reader."""
     requests = []

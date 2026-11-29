@@ -500,6 +500,7 @@ function SocialRecordCard({ record }: { record: RecordItem }) {
         </h3>
         {showBody && <p className="mt-2 line-clamp-3 text-[13px] leading-relaxed" style={{ color: "var(--body)" }}>{body}</p>}
         {record.raw?.provider === "google_news_social" && <p className="mt-2 text-[12px]" style={{ color: "var(--mute)" }}>来源：Google 新闻公开索引 · 收录摘要</p>}
+        {record.raw?.provider === "facebook_public_page" && <p className="mt-2 text-[12px]" style={{ color: "var(--mute)" }}>来源：Facebook 公开主页</p>}
         {record.raw?.provider === "linkedin_public_company" && <p className="mt-2 text-[12px]" style={{ color: "var(--mute)" }}>来源：LinkedIn 公司公开主页</p>}
         {record.metrics && <SocialMeta metrics={record.metrics} />}
         <CreatorEvidenceDetails record={record} />
