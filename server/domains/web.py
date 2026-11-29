@@ -976,6 +976,7 @@ def analyze_snapshots(
     cached_only: bool = False,
     conn: sqlite3.Connection = Depends(get_conn),
     background: bool = False,
+    prepared: bool = False,
 ):
     start, end = _resolve_window(days, start_date, end_date)
     snapshot_ids = [row["id"] for row in _query_snapshots(
@@ -996,9 +997,13 @@ def analyze_snapshots(
             """,
             (brand_id, monitor_id, start, end),
         ).fetchone()
-        if cached and json.loads(cached["snapshot_ids_json"] or "[]") == snapshot_ids and _is_recent(cached["created_at"]):
+        # A daily report remains readable after more snapshots arrive that day.
+        # Explicit refresh still analyzes the current set of snapshots.
+        daily_read = prepared and cached_only and (date.fromisoformat(end) - date.fromisoformat(start)).days == 6
+        if cached and _is_recent(cached["created_at"]) and (daily_read or json.loads(cached["snapshot_ids_json"] or "[]") == snapshot_ids):
             previous = json.loads(cached["result_json"] or "{}")
-            previous.update({"cached": True, "created_at": cached["created_at"], "analysis_id": cached["id"]})
+            previous.update({"cached": True, "created_at": cached["created_at"], "analysis_id": cached["id"],
+                             "range": {"start": start, "end": end}})
 
     if background:
         key = "web-analysis:" + json.dumps([brand_id, monitor_id, start, end])

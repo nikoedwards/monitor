@@ -73,7 +73,8 @@ export function CompareSummary({ range, brandIds, preview }: { range: TimeRange;
     },
     staleTime: 60_000,
     refetchOnWindowFocus: false,
-    refetchInterval: (query) => query.state.data?.generation?.status === "running" ? 3000 : false,
+    refetchInterval: (query) => query.state.data?.generation?.status === "running" ? 3000
+      : range.preset === "7d" && !query.state.data?.mode ? 60_000 : false,
     retry: 2,
   });
   const generate = useMutation({

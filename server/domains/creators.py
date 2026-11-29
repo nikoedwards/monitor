@@ -476,8 +476,10 @@ def _roster_brief(
     brand_id: str,
     limit: int = 12,
     product_id: str | None = None,
+    window: tuple[str, str] | None = None,
+    platform: str | None = None,
 ) -> list[dict]:
-    if product_id:
+    if product_id or window or platform:
         records = query_records(
             conn,
             {
@@ -485,6 +487,9 @@ def _roster_brief(
                 "dimension": "marketing",
                 "channel": "creators",
                 "matched_product_id": product_id,
+                "platform": platform,
+                "start_date": window[0] if window else None,
+                "end_date": window[1] if window else None,
             },
             limit=1000,
         )
@@ -513,10 +518,16 @@ def creators_report(
     refresh: bool = False,
     cached_only: bool = False,
     conn: sqlite3.Connection = Depends(get_conn),
+    start_date: str | None = None,
+    end_date: str | None = None,
+    platform: str | None = None,
 ):
     brand = fetch_brand(conn, brand_id)
     product = _scope_product(conn, brand_id, product_id)
     cache_key = (brand_id, product_id or "")
+    window = resolve_window(None, start_date, end_date) if start_date or end_date else None
+    if window or platform:
+        cache_key += (*(window or ("", "")), platform or "")
     now = __import__("time").monotonic()
     persistent_key = "creators-report:" + "|".join(cache_key)
     if not refresh:
@@ -530,8 +541,10 @@ def creators_report(
     if cached_only:
         return {"cache_miss": True, "cached": False}
 
-    rebuild_roster(conn, brand_id)
-    rebuild_product_matches(conn, brand_id)
+    if not window:
+        rebuild_roster(conn, brand_id)
+    if product_id or not window:
+        rebuild_product_matches(conn, brand_id)
 
     competitors = conn.execute(
         "SELECT id, name FROM brands WHERE is_competitor = 1 AND id != ?", (brand_id,)
@@ -539,12 +552,14 @@ def creators_report(
     context = {
         "brand": {"name": brand.get("name"), "is_competitor": bool(brand.get("is_competitor"))},
         "scope": {"level": "product" if product else "brand", "product": product},
-        "roster": _roster_brief(conn, brand_id, product_id=product_id),
+        "roster": _roster_brief(conn, brand_id, product_id=product_id, window=window, platform=platform),
         "competitors": [
-            {"name": c["name"], "roster": _roster_brief(conn, c["id"], limit=8)}
+            {"name": c["name"], "roster": _roster_brief(conn, c["id"], limit=8, window=window, platform=platform)}
             for c in competitors
         ],
     }
+    if window:
+        context["scope"].update(start_date=window[0], end_date=window[1], platform=platform)
     if product and not context["roster"]:
         raise HTTPException(status_code=400, detail="该产品暂无红人数据，请先同步或补充产品别名。")
     if not context["roster"] and not any(c["roster"] for c in context["competitors"]):

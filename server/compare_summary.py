@@ -229,8 +229,10 @@ def compare_summary(conn, start, end, *, refresh=False, cached_only=False):
         return {"cache_miss": True, "cached": False, "range": packet["range"]}
     metadata = {"range": packet["range"], "brands": packet["brands"], "schema_version": VERSION, "cached": False}
     if not any(item["period"] != "previous" for item in selected):
-        return {**validate_compare_result({}, packet), **metadata, "mode": "empty",
-                "evidence_count": len(selected), "generated_at": datetime.now(timezone.utc).isoformat()}
+        result = {**validate_compare_result({}, packet), **metadata, "mode": "empty",
+                  "evidence_count": len(selected), "generated_at": datetime.now(timezone.utc).isoformat()}
+        ai.put_cached_summary(conn, cache_key, result)
+        return result
     if not ai.is_configured(conn):
         raise HTTPException(status_code=400, detail="尚未配置大模型 Token，请先在设置中填写后生成行业战略总结。")
     try:

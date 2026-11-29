@@ -465,7 +465,9 @@ def _generate_insights_summary(conn: sqlite3.Connection, brand_id: str | None, d
     with ai.measure_preparation("insights"):
         records = _summary_records(conn, brand_id, dimension, channel, start, end, filters)
     if not records and not is_voice:
-        return {"summary": "所选时间范围与筛选条件下暂无数据，无法生成总结。", "highlights": [], "themes": [], "sentiment": {}, "representative": [], "record_count": 0, "range": {"start": start, "end": end}, "filters": filters}
+        result = {"summary": "所选时间范围与筛选条件下暂无数据，无法生成总结。", "highlights": [], "themes": [], "sentiment": {}, "representative": [], "record_count": 0, "range": {"start": start, "end": end}, "filters": filters}
+        ai.put_cached_summary(conn, cache_key, result)
+        return result
     try:
         if is_voice:
             from ..voice_insights import summarize_voice
