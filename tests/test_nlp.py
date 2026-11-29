@@ -25,6 +25,16 @@ class NlpTests(unittest.TestCase):
         self.assertIn("bad", result["sentiment_explanation"]["negative_terms"])
         self.assertIn("ads", result["topics"])
 
+    def test_product_failure_evidence_excludes_stopping_a_manual_task(self):
+        result = analyze_text("We stopped typing notes. The device stopped recording.")
+        self.assertEqual("negative", result["sentiment"])
+        self.assertEqual(["The device stopped recording."], result["sentiment_explanation"]["evidence"])
+
+    def test_audience_question_and_actual_request_can_coexist(self):
+        pitch = "Do you need a secretary for meetings?"
+        self.assertEqual("observation", analyze_text(pitch)["intent"])
+        self.assertEqual("request", analyze_text(pitch + " We need offline recording.")["intent"])
+
     def test_invalid_first_occurrence_does_not_hide_a_valid_word(self):
         result = analyze_text("badger, bad. great2, but not great.")
         explanation = result["sentiment_explanation"]

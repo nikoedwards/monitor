@@ -1,13 +1,52 @@
+import sqlite3
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
-from server.domains.content import _issue_impact, _issue_priority, _load_voice_records, _p0_summary, _topic_breakdown, _voice_source_key
+from server.db import SCHEMA, _repair_feedback_context_labels
 from server.domains.common import build_trend
+from server.domains.content import (
+    _issue_impact, _issue_priority, _load_voice_records, _p0_summary, _topic_breakdown, _voice_source_key,
+    voc_records, voc_summary,
+)
 from server.domains.insights import _summary_records
+from server.records import insert_record
 from server.voc_issues import analyze_issue
 
 
 class VocSourceTests(unittest.TestCase):
+    def test_routine_creator_reviews_stay_in_details_but_leave_issue_board(self):
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.executescript(SCHEMA)
+            base = dict(source_id="youtube_search", dimension="marketing", channel="creators",
+                        platform="youtube", data_type="creator_post", occurred_at="2026-11-26T12:00:00Z")
+            posts = [
+                ("zoom", "I Stopped Taking Notes During Zoom Calls After Trying This | The PLAUD Note Pro",
+                 "Honestly.. Taking notes during a meeting sounds simple until you're trying to actually pay attention to the conversation.. talk about ...",
+                 "negative", -0.3333, "observation"),
+                ("review", "Plaud A.I. Notes Day 33 Review... @PlaudAI",
+                 "Feeling lazy? Do you fall asleep or zone out in meetings? Yeah, you need a secretary, right? Have you heard of the Plaud ...",
+                 "neutral", 0.0, "request"),
+            ]
+            for rid, title, body, sentiment, score, intent in posts:
+                insert_record(conn, dict(base, id=rid, title=title, body=body, sentiment=sentiment,
+                                         sentiment_score=score, intent=intent))
+            insert_record(conn, dict(base, id="failure", body="I stopped taking notes, but the app stopped syncing."))
+            insert_record(conn, dict(base, id="request", body="We need offline export for our transcripts."))
+            _repair_feedback_context_labels(conn)
+            _repair_feedback_context_labels(conn)
+
+            window = dict(conn=conn, start_date="2026-11-23", end_date="2026-11-29", sources="creator_comments")
+            summary = voc_summary(**window)
+            self.assertEqual(1, summary["totals"]["negative"])
+            self.assertEqual({"failure", "request"}, {t["representative_record_id"] for t in summary["topics"]})
+            details = {r["id"]: (r["sentiment"], r["intent"]) for r in voc_records(**window)["records"]}
+            self.assertEqual(("neutral", "observation"), details["zoom"])
+            self.assertEqual(("neutral", "observation"), details["review"])
+            self.assertEqual(("negative", "observation"), details["failure"])
+            self.assertEqual(("neutral", "request"), details["request"])
+
     def test_maps_cross_module_records_into_voice_sources(self):
         cases = [
             ({"dimension": "voc", "channel": "amazon", "source_id": "amazon_reviews"}, "sales_reviews"),

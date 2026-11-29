@@ -849,6 +849,7 @@ def init_db() -> None:
         _repair_legacy_sentiment_false_positives(conn)
         _cleanup_fake_boss_login_postings(conn)
         conn.execute("BEGIN IMMEDIATE")
+        _repair_feedback_context_labels(conn)
         _repair_linkedin_login_postings(conn)
 
 
@@ -1001,6 +1002,38 @@ def _repair_legacy_sentiment_false_positives(conn: sqlite3.Connection) -> None:
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
         (migration_key, "done", utc_now()),
     )
+
+
+def _repair_feedback_context_labels(conn: sqlite3.Connection) -> None:
+    """Refresh collected posts whose stored labels still match the old heuristic."""
+    from .nlp import _analyze_signals, feedback_signal_text
+
+    key = "migration.feedback_context_labels.v1"
+    if conn.execute("SELECT 1 FROM settings WHERE key = ?", (key,)).fetchone():
+        return
+    rows = conn.execute(
+        """SELECT id, title, body, sentiment, sentiment_score, intent FROM records
+           WHERE source_id NOT IN ('manual', 'manual_csv') AND
+             (title LIKE '%stopped%' OR body LIKE '%stopped%' OR
+              (intent = 'request' AND (title LIKE '%need%' OR body LIKE '%need%')))"""
+    )
+    for row in rows:
+        text = f"{row['title'] or ''} {row['body'] or ''}"
+        original = text.lower()
+        signals = feedback_signal_text(original)
+        if signals == original:
+            continue
+        fields = ("sentiment", "sentiment_score", "intent")
+        old = _analyze_signals(text, original)
+        if any(row[field] != old[field] for field in fields):
+            continue
+        new = _analyze_signals(text, signals)
+        if any(new[field] != old[field] for field in fields):
+            conn.execute(
+                "UPDATE records SET sentiment = ?, sentiment_score = ?, intent = ? WHERE id = ?",
+                (new["sentiment"], new["sentiment_score"], new["intent"], row["id"]),
+            )
+    conn.execute("INSERT INTO settings (key, value, updated_at) VALUES (?, 'done', ?)", (key, utc_now()))
 
 
 def _backfill_brand_ids(conn: sqlite3.Connection) -> None:

@@ -109,7 +109,7 @@ def _term_matches(lowered: str, term: str) -> bool:
     return False
 
 
-def _contains_any(lowered: str, terms: set[str] | tuple[str, ...]) -> bool:
+def _contains_any(lowered: str, terms: set[str] | tuple[str, ...] | list[str]) -> bool:
     return any(_term_matches(lowered, term) for term in terms)
 
 
@@ -125,14 +125,35 @@ def _evidence_snippets(text: str, terms: list[str], limit: int = 2) -> list[str]
     if not terms:
         return []
     parts = [part.strip() for part in re.split(r"(?<=[.!?。！？])\s+|[\r\n]+", text) if part.strip()]
-    lowered_terms = [term.lower() for term in terms]
-    matches = [part for part in parts if any(term in part.lower() for term in lowered_terms)]
+    matches = [part for part in parts if _contains_any(feedback_signal_text(part.lower()), terms)]
     return [part[:240] for part in matches[:limit]]
+
+
+_MANUAL_ROUTINE = re.compile(
+    r"\b((?:i|we)\s+(?:finally\s+)?)stopped\b"
+    r"(?=\s+(?:manually\s+\w+ing\b|(?:taking|writing|typing|keeping)\s+(?:manual\s+)?notes\b))"
+)
+_AUDIENCE_NEED = re.compile(
+    r"\b((?:do|if|when|all|what)\s+you\s+)need\b"
+    r"|\b(you\s+)need\b(?=[^.!?\n]{1,100},\s*right\s*\?)"
+)
+
+
+def feedback_signal_text(lowered: str) -> str:
+    """Ignore ambiguous cues in descriptions of a user's routine or audience."""
+    if "stopped" in lowered:
+        lowered = _MANUAL_ROUTINE.sub(r"\1", lowered)
+    if "need" in lowered:
+        lowered = _AUDIENCE_NEED.sub(r"\1\2", lowered)
+    return lowered
 
 
 def analyze_text(text: str) -> dict:
     text = text or ""
-    lowered = text.lower()
+    return _analyze_signals(text, feedback_signal_text(text.lower()))
+
+
+def _analyze_signals(text: str, lowered: str) -> dict:
     positive_terms = _matched_terms(text, lowered, POSITIVE_TERMS)
     negative_terms = _matched_terms(text, lowered, NEGATIVE_TERMS)
     negation_terms = _matched_terms(text, lowered, NEGATION_TERMS)

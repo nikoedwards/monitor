@@ -59,7 +59,7 @@ class VoiceInsightsTests(unittest.TestCase):
             args = {"brand_id": "b", "dimension": "voc", "sources": "manual_feedback",
                     "start_date": "2026-10-01", "end_date": "2026-10-30", "conn": conn}
             ai.put_cached_summary(
-                conn, 'insights:b|voc||2026-10-01|2026-10-30|{"sources":"manual_feedback"}', {"summary": "旧版"},
+                conn, 'insights-voc-v2:b|voc||2026-10-01|2026-10-30|{"sources":"manual_feedback"}', {"summary": "旧版"},
             )
             self.assertTrue(insights_summary(**args, cached_only=True)["cache_miss"])
             with patch.object(ai, "is_configured", return_value=True), patch.object(ai, "call_llm", side_effect=mock_model):
