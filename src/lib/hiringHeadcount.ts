@@ -1,5 +1,12 @@
+import { fmtNum } from "./format";
+
 type Signals = { open_roles: number; postings_total: number; known_people: number };
 type Range = { low: number; high: number };
+
+export function formatHeadcount(range?: Range | null) {
+  if (!range) return "证据不足";
+  return (range.low === range.high ? fmtNum(range.low) : fmtNum(range.low) + "–" + fmtNum(range.high)) + " 人";
+}
 
 function hiringWeight(row: Signals) {
   return row.open_roles + (row.postings_total - row.open_roles) / 4;
