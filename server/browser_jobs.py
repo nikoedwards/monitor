@@ -87,7 +87,7 @@ def kill_process_tree(process: subprocess.Popen) -> None:
 
 def run_browser_job(kind: str, payload: dict) -> dict:
     """One job, a hard wall-clock deadline, resource guard and failure backoff."""
-    if kind not in {'meta_ads', 'instagram', 'social_index'}:
+    if kind not in {'meta_ads', 'instagram'}:
         raise ValueError('Unknown browser collector')
     if not BROWSER_SLOT.acquire(blocking=False):
         raise FetchError('Browser collector busy; retry later')

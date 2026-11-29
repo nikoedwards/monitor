@@ -18,10 +18,6 @@ def main() -> int:
             from .connectors.collectors import _collect_meta_public_ads_in_process
             result = _collect_meta_public_ads_in_process(
                 payload, constrained=request['constrained'], timeout=max(1, request['timeout'] - 8))
-        elif request['kind'] == 'social_index':
-            import asyncio
-            from .connectors.social_discovery import _index_destinations
-            result = {'destinations': asyncio.run(_index_destinations(payload['links'], request['constrained']))}
         elif request['kind'] == 'instagram':
             from .connectors.public_social import _instagram_browser_result
             result = _instagram_browser_result(payload['handle'], payload['limit'],

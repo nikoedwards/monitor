@@ -1,7 +1,6 @@
 """Discover posts exposed on public company pages and in the Google News RSS index."""
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 from datetime import datetime, timezone
@@ -9,8 +8,7 @@ from email.utils import parsedate_to_datetime
 from urllib.parse import urlencode, urlparse
 from xml.etree import ElementTree as ET
 
-from ..fetchers import FetchError, fetch_bytes, fetch_text
-from ..browser_jobs import chromium_args, run_browser_job
+from ..fetchers import FetchError, fetch_bytes, fetch_bytes_post, fetch_text
 from ..util import clean_text
 from .creators.base import CreatorPost
 
@@ -77,53 +75,51 @@ def linkedin_public_posts(handle: str, website: str = "") -> PublicPosts:
     return PublicPosts(posts.values(), "范围：公司公开主页展示的动态。")
 
 
-async def _index_destinations(links: list[str], constrained: bool) -> list[str]:
-    # Use the ordinary reader navigation to the publisher. Stop at the
-    # outgoing request; only the index page needs to load in this browser.
-    from playwright.async_api import Error, async_playwright
-    from ..snapshot_cdp import _browser_binary
-
-    async with async_playwright() as pw:
-        browser = await pw.chromium.launch(executable_path=_browser_binary(), headless=True, args=chromium_args(constrained))
-        context = await browser.new_context(service_workers="block")
-
-        async def resolve(url):
-            page = await context.new_page()
-            destination = asyncio.get_running_loop().create_future()
-
-            async def route_request(route):
-                request = route.request
-                parsed = urlparse(request.url)
-                if parsed.scheme == "https" and parsed.hostname == "news.google.com":
-                    await route.continue_()
-                elif request.is_navigation_request() and request.frame == page.main_frame:
-                    if not destination.done():
-                        destination.set_result(request.url)
-                    await route.abort()
-                elif parsed.scheme == "https" and (parsed.hostname or "").endswith(".gstatic.com"):
-                    await route.continue_()
-                else:
-                    await route.abort()
-
-            try:
-                await page.route("**/*", route_request)
-                try:
-                    await page.goto(url, wait_until="commit", timeout=10000)
-                except Error:
-                    if not destination.done():
-                        return ""
-                return await asyncio.wait_for(destination, timeout=12)
-            except (Error, asyncio.TimeoutError):
-                return ""
-            finally:
-                await page.close()
-
+def _index_destinations(links: list[str]) -> dict[str, str]:
+    """Follow only publisher links offered by the public RSS reader."""
+    requests = []
+    targets = {}
+    context = [
+        ["en-US", "US", ["WEB", "1.0"], None, None, 1, 1, "US:en", None, 1,
+         None, None, None, None, None, 0, 1],
+        "en-US", "US", 1, [1, 1, 1], 1, 1, None, 0, 0, None, 0,
+    ]
+    for index, link in enumerate(links):
         try:
-            if constrained:
-                return [await resolve(link) for link in links]
-            return await asyncio.gather(*(resolve(link) for link in links))
-        finally:
-            await browser.close()
+            html = fetch_text(link, timeout=8)
+        except FetchError as exc:
+            if getattr(exc.__cause__, "code", None) == 429:
+                break
+            continue
+        signature = re.search(r'data-n-a-sg="([^"]+)"', html)
+        timestamp = re.search(r'data-n-a-ts="([0-9]+)"', html)
+        if not signature or not timestamp:
+            continue
+        article_id = urlparse(link).path.rsplit("/", 1)[-1]
+        request = ["garturlreq", context, article_id, int(timestamp[1]), signature[1]]
+        requests.append(["Fbv4je", json.dumps(request), None, str(index)])
+    if not requests:
+        return targets
+    try:
+        response = fetch_bytes_post(
+            "https://news.google.com/_/DotsSplashUi/data/batchexecute",
+            urlencode({"f.req": json.dumps([requests])}).encode(),
+            headers={"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"},
+            timeout=10, max_bytes=100_000,
+        )
+        for line in response.splitlines():
+            if not line.startswith(b"["):
+                continue
+            for row in json.loads(line):
+                if len(row) < 7 or row[:2] != ["wrb.fr", "Fbv4je"] or not isinstance(row[2], str):
+                    continue
+                result = json.loads(row[2])
+                index = str(row[6])
+                if index.isdecimal() and int(index) < len(links) and result[:1] == ["garturlres"] and isinstance(result[1], str):
+                    targets[links[int(index)]] = result[1]
+    except (FetchError, ValueError, IndexError, TypeError):
+        pass
+    return targets
 
 
 def _post_identity(platform, handle, url):
@@ -169,8 +165,7 @@ def indexed_public_posts(platform: str, handle: str, known: dict[str, str]) -> P
     targets = dict(known)
     missing = [link for link in links if not _post_identity(platform, handle, known.get(link, ""))]
     if missing:
-        result = run_browser_job("social_index", {"links": missing})
-        targets.update(zip(missing, result["destinations"]))
+        targets.update(_index_destinations(missing))
     posts = {}
     unresolved = 0
     for link in links:
