@@ -20,10 +20,6 @@ BROWSER_SLOT = threading.Lock()
 _COOLDOWN: dict[str, float] = {}
 
 
-class BrowserResourceError(FetchError):
-    """The browser cannot run within the available resource budget."""
-
-
 def meta_retry_interval(status, error, normal_interval):
     if status == "error" or (status == "partial" and "Meta first-page recovery" in (error or "")):
         return min(normal_interval, timedelta(hours=1))
@@ -97,11 +93,11 @@ def run_browser_job(kind: str, payload: dict) -> dict:
     cooling_down = _COOLDOWN.get(kind, 0) > started
     try:
         if cooling_down:
-            raise BrowserResourceError('Browser collector cooling down after a resource failure; retry later')
+            raise FetchError('Browser collector cooling down after a resource failure; retry later')
         available = available_memory_mb()
         minimum = _setting('MONITOR_COLLECTOR_MIN_AVAILABLE_MB', 384)
         if available is not None and available < minimum:
-            raise BrowserResourceError(f'Browser collector deferred: available memory {available} MiB < {minimum} MiB')
+            raise FetchError(f'Browser collector deferred: available memory {available} MiB < {minimum} MiB')
         timeout = _setting('MONITOR_COLLECTOR_TIMEOUT_SECONDS', 90)
         budget = _setting('MONITOR_COLLECTOR_MAX_RSS_MB', 320)
         reserve = _setting('MONITOR_COLLECTOR_RESERVE_MB', 160)
@@ -127,8 +123,6 @@ def run_browser_job(kind: str, payload: dict) -> dict:
                 elif peak > budget:
                     reason = f'Browser collector stopped: process group RSS {peak} MiB > {budget} MiB'
             if reason:
-                if remaining > 0:
-                    raise BrowserResourceError(reason)
                 raise FetchError(reason)
             try:
                 stdout, stderr = process.communicate(request.encode() if first else None,
