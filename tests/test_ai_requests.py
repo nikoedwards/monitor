@@ -10,6 +10,20 @@ from server import ai
 
 
 class AiRequestTests(unittest.TestCase):
+    def test_mapping_short_labels_only_resolve_to_the_supplied_rows(self):
+        listings = [{"id": "long-original-listing-id", "title": "Recorder"}, {"id": "L1", "title": "Case"}]
+        products = [{"id": "long-original-product-id", "name": "Recorder"}]
+        output = {"mappings": [
+            {"listing_id": "L2", "product_id": "invented", "confidence": 1},
+            {"listing_id": "L1", "product_id": "P1", "confidence": 1},
+            {"listing_id": "L1", "product_id": "P1", "confidence": 1},
+        ]}
+        with patch.object(ai, "get_config", return_value={}), patch.object(ai, "call_llm", return_value=json.dumps(output)) as model:
+            result = ai.automap_listings(None, listings, products)
+        self.assertNotIn("long-original", model.call_args.args[2])
+        self.assertEqual([(r["listing_id"], r["product_id"]) for r in result],
+                         [("L1", None), ("long-original-listing-id", "long-original-product-id")])
+
     def test_snapshot_report_recovers_malformed_json_using_original_evidence(self):
         events = [{"date": "2026-11-28", "page": "/", "text_changes": ["New product"],
                    "image": {"media_type": "image/jpeg", "data": "image-data"}}]

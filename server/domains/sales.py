@@ -275,18 +275,33 @@ def automap_listings(
 
     names = {p["id"]: p["name"] for p in products}
     mapped = 0
-    for r in results:
-        if r["applied"] and r["product_id"]:
-            conn.execute(
-                "UPDATE sales_listings SET product_id = ?, updated_at = ? WHERE id = ?",
-                (r["product_id"], utc_now(), r["listing_id"]),
+    # The model has finished. Commit the listing and historical metrics together,
+    # including when the caller already owns a transaction.
+    conn.execute("SAVEPOINT apply_listing_mappings")
+    try:
+        updated_at = utc_now()
+        for r in results:
+            if not r["applied"] or not r["product_id"]:
+                continue
+            updated = conn.execute(
+                "UPDATE sales_listings SET product_id = ?, updated_at = ? WHERE id = ? AND brand_id = ? "
+                "AND (? = 0 OR product_id IS NULL)",
+                (r["product_id"], updated_at, r["listing_id"], brand_id, only_unmapped),
             )
+            if not updated.rowcount:
+                r.update(applied=False, product_id=None, reason="生成期间商品已被映射或移除。")
+                continue
             conn.execute(
                 "UPDATE sales_metrics SET product_id = ? WHERE link_id = ?",
                 (r["product_id"], r["listing_id"]),
             )
             r["product_name"] = names.get(r["product_id"])
             mapped += 1
+        conn.execute("RELEASE apply_listing_mappings")
+    except BaseException:
+        conn.execute("ROLLBACK TO apply_listing_mappings")
+        conn.execute("RELEASE apply_listing_mappings")
+        raise
     return {"candidates": len(listings), "mapped": mapped, "results": results}
 
 

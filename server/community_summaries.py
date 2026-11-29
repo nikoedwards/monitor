@@ -38,16 +38,16 @@ class _InvalidSummary(ai.LlmError):
 
 
 def _generate(cfg: dict, records: list[dict]) -> dict[str, dict]:
-    items = [{"id": r["id"], "title": (r.get("title") or "")[:500],
-              "body": (r.get("body") or "")[:6000]} for r in records]
+    refs = ai.prompt_references(records, "R")
+    items = [{"id": ref, "title": (r.get("title") or "")[:500],
+              "body": (r.get("body") or "")[:6000]} for ref, r in refs.items()]
     text = ai.call_llm(cfg, SYSTEM, json.dumps({"posts": items}, ensure_ascii=False, separators=(",", ":")))
     try:
         parsed = ai._extract_json(text)
         values = parsed.get("summaries") if isinstance(parsed, dict) else None
         if not isinstance(values, list):
             raise ValueError("Missing summaries")
-        expected = {record["id"] for record in records}
-        if any(not isinstance(item, dict) or not isinstance(item.get("id"), str) or item["id"] not in expected for item in values):
+        if any(not isinstance(item, dict) or not isinstance(item.get("id"), str) or item["id"] not in refs for item in values):
             raise ValueError("Unexpected summary identity")
         counts = Counter(item["id"] for item in values)
         summaries = {}
@@ -69,7 +69,7 @@ def _generate(cfg: dict, records: list[dict]) -> dict[str, dict]:
                     headline = None
             else:
                 headline = None
-            summaries[item["id"]] = {
+            summaries[refs[item["id"]]["id"]] = {
                 "summary": summary if summary.endswith(("。", "！", "？")) else summary + "。",
                 "headline": headline,
             }
@@ -127,9 +127,10 @@ def cached_summaries(conn: sqlite3.Connection, records: list[dict], *, voice: bo
 @contextmanager
 def _reserve_batch(ids: set[str]):
     with _generation_condition:
-        _generation_condition.wait_for(
-            lambda: len(_active_batches) < 2 and all(ids.isdisjoint(batch) for batch in _active_batches)
-        )
+        with ai.measure_preparation("feedback.queue"):
+            _generation_condition.wait_for(
+                lambda: len(_active_batches) < 2 and all(ids.isdisjoint(batch) for batch in _active_batches)
+            )
         _active_batches.append(ids)
     try:
         yield
@@ -181,19 +182,25 @@ def summarize_community_records(conn: sqlite3.Connection, record_ids: list[str],
                     for record in pending:
                         result[record["id"]] = {"status": "error", "summary": None}
                 else:
+                    rows = []
+                    created_at = utc_now()
                     for record in pending:
                         analysis = generated.get(record["id"])
                         if not analysis:
                             result[record["id"]] = {"status": "error", "summary": None}
                             continue
-                        conn.execute(
-                            "INSERT INTO community_post_summaries (record_id, source_hash, summary, headline, created_at) "
-                            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(record_id) DO UPDATE SET "
-                            "source_hash = excluded.source_hash, summary = excluded.summary, "
-                            "headline = excluded.headline, created_at = excluded.created_at",
-                            (record["id"], source_hash(record), analysis["summary"], analysis["headline"], utc_now()),
-                        )
+                        rows.append((record["id"], source_hash(record), analysis["summary"], analysis["headline"], created_at))
                         result[record["id"]] = {"status": "ready", "summary": analysis["summary"]}
                         if voice and analysis["headline"]:
                             result[record["id"]]["headline"] = analysis["headline"]
+                    if rows:
+                        # One atomic write per model batch, including on autocommit connections.
+                        values = ",".join(["(?,?,?,?,?)"] * len(rows))
+                        conn.execute(
+                            "INSERT INTO community_post_summaries (record_id, source_hash, summary, headline, created_at) "
+                            f"VALUES {values} ON CONFLICT(record_id) DO UPDATE SET "
+                            "source_hash = excluded.source_hash, summary = excluded.summary, "
+                            "headline = excluded.headline, created_at = excluded.created_at",
+                            [value for row in rows for value in row],
+                        )
     return {"summaries": result}

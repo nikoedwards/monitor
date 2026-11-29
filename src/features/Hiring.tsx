@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { CurrentFinding } from "../components/CurrentFinding";
 import { useParams } from "react-router-dom";
 import { TrendChart, Bars, SimpleLine } from "../components/charts";
 import { HiringOrgRadar } from "../components/HiringOrgRadar";
@@ -285,6 +286,8 @@ function BusinessAnalysisCard({ brandId, range, platform, status }: { brandId: s
       />
       {settings && !settings.configured && <p className="text-[13px]" style={{ color: "var(--mute)" }}>未配置大模型 Token，请在右上角设置中填写后再生成。</p>}
       {error && <p className="text-[13px]" style={{ color: "var(--danger)" }}>{error}</p>}
+      <CurrentFinding generation={result?.generation} complete={!!result?.summary && result.analysis_status === "complete" && !result.previous_result}
+        hasEvidence={!!result?.business_directions?.some((item: { evidence?: string }) => item.evidence)} />
       {result?.summary && (
         <div className="space-y-3 text-[13px]" style={{ color: "var(--body)" }}>
           {result.previous_result && <p className="text-[12px]" style={{ color: "var(--mute)" }}>上次分析{result.generated_at ? ` · ${fmtDateTime(result.generated_at)}` : ""}</p>}

@@ -1,3 +1,6 @@
+import type { AnalysisGeneration } from "./analysisCompletion";
+import { rememberAnalysisStart } from "./analysisTiming";
+
 const BASE = "";
 const REQUEST_TIMEOUT_MS = 120_000;
 
@@ -8,6 +11,7 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const started = performance.now();
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   let res: Response;
@@ -37,7 +41,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     throw new ApiError(detail || `HTTP ${res.status}`, res.status);
   }
   if (res.status === 204) return undefined as T;
-  return res.json() as Promise<T>;
+  const result = await res.json() as T;
+  rememberAnalysisStart(result, res, started);
+  return result;
 }
 
 export const api = {
@@ -422,7 +428,7 @@ export interface HiringOrgEstimate {
 
 export interface HiringOrgEstimateState {
   estimate: HiringOrgEstimate | null;
-  generation: { status: "running" | "completed" | "failed"; error?: string } | null;
+  generation: AnalysisGeneration | null;
 }
 
 export interface HiringStrategicSignalEvidence {
@@ -455,7 +461,7 @@ export interface HiringStrategicSignal {
 }
 
 export interface HiringStrategicSignals {
-  generation?: { status: "running" | "completed" | "failed"; error?: string };
+  generation?: AnalysisGeneration;
   analysis_status?: "complete" | "fallback";
   previous_result?: boolean;
   generated_at?: string;

@@ -16,11 +16,16 @@ import threading
 import time
 from concurrent.futures import Future
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
+from http.client import IncompleteRead
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from .ai_stream import first_grounded_card, observe_text, publish_finding, read_message
+
 logger = logging.getLogger("uvicorn.error.monitor.ai")
+analysis_trace = ContextVar("analysis_trace", default="-")
 _inflight_lock = threading.Lock()
 _inflight: dict[tuple, Future[str]] = {}
 
@@ -89,6 +94,8 @@ def get_latest_saved_summary(conn: sqlite3.Connection, prefix: str) -> dict | No
 
 
 def put_cached_summary(conn: sqlite3.Connection, cache_key: str, result: dict) -> None:
+    if publish_finding.get() is not None:
+        result = {**result, "analysis_run_id": analysis_trace.get()}
     conn.execute(
         "INSERT INTO llm_summary_cache (cache_key, result_json, created_at) VALUES (?, ?, ?) "
         "ON CONFLICT(cache_key) DO UPDATE SET result_json = excluded.result_json, created_at = excluded.created_at",
@@ -97,9 +104,8 @@ def put_cached_summary(conn: sqlite3.Connection, cache_key: str, result: dict) -
 
 
 def get_config(conn: sqlite3.Connection) -> dict:
-    import os
-
-    rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    placeholders = ",".join("?" for _ in ENV_FALLBACK)
+    rows = conn.execute(f"SELECT key, value FROM settings WHERE key IN ({placeholders})", tuple(ENV_FALLBACK))
     stored = {row["key"]: row["value"] for row in rows}
     cfg: dict[str, str] = {}
     for key, env in ENV_FALLBACK.items():
@@ -117,7 +123,8 @@ def measure_preparation(stage: str):
     try:
         yield
     finally:
-        logger.info("AI preparation stage=%s elapsed_ms=%.1f", stage, (time.monotonic() - started) * 1000)
+        logger.info("AI preparation trace=%s stage=%s elapsed_ms=%.1f", analysis_trace.get(), stage,
+                    (time.monotonic() - started) * 1000)
 
 
 def call_llm_content(cfg: dict, system: str, content: str | list[dict], *, timeout: float = 90) -> str:
@@ -133,6 +140,8 @@ def call_llm_content(cfg: dict, system: str, content: str | list[dict], *, timeo
         "system": system,
         "messages": [{"role": "user", "content": content}],
     }
+    if observe_text.get() is not None:
+        payload["stream"] = True
     request_body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     request = Request(
         cfg["llm_base_url"] or DEFAULTS["llm_base_url"],
@@ -156,10 +165,20 @@ def call_llm_content(cfg: dict, system: str, content: str | list[dict], *, timeo
         else:
             owner = False
     if not owner:
-        logger.info("AI model request joined model=%s", payload["model"])
+        logger.info("AI model request joined trace=%s model=%s", analysis_trace.get(), payload["model"])
         return future.result()
     try:
-        result = _request_llm(request, payload["model"], timeout)
+        try:
+            result = _request_llm(request, payload["model"], timeout)
+        except LlmError as exc:
+            # Some Messages-compatible proxies reject the optional stream flag.
+            # Only retry a pre-generation rejection that names that feature.
+            if not (payload.get("stream") and isinstance(exc.__cause__, HTTPError)
+                    and exc.__cause__.code in (400, 422, 501) and "stream" in str(exc).lower()):
+                raise
+            del payload["stream"]
+            request.data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+            result = _request_llm(request, payload["model"], timeout)
     except BaseException as exc:
         with _inflight_lock:
             del _inflight[key]
@@ -178,18 +197,25 @@ def _request_llm(request: Request, model: str, timeout: float) -> str:
     try:
         with urlopen(request, timeout=timeout) as response:
             headers_ms = round((time.monotonic() - started) * 1000, 1)
+            if "text/event-stream" in getattr(response, "headers", {}).get("Content-Type", "").lower():
+                try:
+                    text = read_message(response, observe_text.get())
+                except (ValueError, KeyError, TypeError) as exc:
+                    raise LlmError("模型返回的数据流不完整，请重试。") from exc
+                outcome = "received"
+                return text
             raw = response.read()
         outcome = "received"
     except HTTPError as exc:
         outcome = f"http_{exc.code}"
         detail = exc.read().decode("utf-8", errors="replace")[:500]
         raise LlmError(f"大模型返回错误 {exc.code}: {detail}") from exc
-    except (URLError, OSError) as exc:
+    except (URLError, OSError, IncompleteRead) as exc:
         outcome = type(getattr(exc, "reason", exc)).__name__
         raise LlmError(f"调用大模型失败: {exc}") from exc
     finally:
-        logger.info("AI model request model=%s outcome=%s request_bytes=%d headers_ms=%s elapsed_ms=%.1f",
-                    model, outcome, len(request.data), headers_ms, (time.monotonic() - started) * 1000)
+        logger.info("AI model request trace=%s model=%s outcome=%s request_bytes=%d headers_ms=%s elapsed_ms=%.1f",
+                    analysis_trace.get(), model, outcome, len(request.data), headers_ms, (time.monotonic() - started) * 1000)
 
     try:
         data = json.loads(raw.decode("utf-8", errors="replace"))
@@ -316,7 +342,17 @@ def summarize_records(conn: sqlite3.Connection, records: list[dict], context: di
         count=len(items),
         records=json.dumps(items, ensure_ascii=False, separators=(",", ":")),
     )
-    text = call_llm(cfg, SUMMARY_SYSTEM, prompt)
+    records_by_ref = {item["id"]: item for item in items}
+
+    def validate_first(_, card):
+        ref = card.get("id")
+        source = records_by_ref.get(ref) if isinstance(ref, str) else None
+        reason = card.get("why")
+        if source and isinstance(reason, str) and reason.strip():
+            return finding_preview({"title": reason.strip(), "evidence": [source]})
+
+    with first_grounded_card({"representative"}, validate_first):
+        text = call_llm(cfg, SUMMARY_SYSTEM, prompt)
     parsed = _extract_json(text)
     if not isinstance(parsed, dict):
         raise LlmError("大模型未返回有效的总结对象")
@@ -359,13 +395,13 @@ OVERVIEW_SUMMARY_PROMPT = """研究周期：{start} 至 {end}。请回答：这�
    若多条记录时间戳完全相同，或事件时间接近 collected_at，应先核对是否批量入库/日期回填。不能据此声称媒体集中曝光或 PR 放量；不能自行杜撰日均基线。资料未提供更新说明时，不得猜测新版本修复、回归测试、功能归类等具体改动。
 7. 市场份额是派生估算，不能与其输入的销售/营销数据算成两份独立证据。module 的汇总与其原始记录、同一 Reddit 帖被多个板块收录、同一新闻被转述也不是独立印证。independence_group=derived 只作背景。
 8. 每条写明 observation（事实与时间）、inference（可能的动作/解释）、why_it_matters（为何有价值）、alternative（最有可能的其他解释或反证）、next_signal（接下来观察到什么才支持/推翻）、time_horizon（应观察的窗口，不是承诺日期）。推断 confidence 仅 low/medium，属于证据支持强弱而非概率。不宣称确定计划或伪精确概率。
-9. evidence_ids 必须来自 evidence 数组；观察、推断和结论的关键依据都要覆盖。证据不足就返回空数组并说明缺什么；不要把普通计数包装成深度洞察。summary 用 1-2 句话概括最值得关注的已获支持判断，不能引入卡片中没有的新结论。每条最多引用 6 份核心证据，每个文字字段控制在 30-80 字，避免冗长。
+9. evidence_ids 必须来自 evidence 数组；观察、推断和结论的关键依据都要覆盖。证据不足就返回空数组并说明缺什么；不要把普通计数包装成深度洞察。summary 用 1-2 句话概括最值得关注的已获支持判断，不能引入卡片中没有的新结论。每条最多引用 6 份核心证据，编号只写在 evidence_ids。每个文字字段写一个短句，通常 15–35 字；保留支撑判断所需的日期、数值和不确定性。同一事实只写一次，观察窗口用短语。
 
-请严格返回以下结构：
+按以下顺序返回 JSON。先写证据充分的优先事项，缺少时给空数组；最后综合已写卡片形成摘要。
 {{
-  "summary": "最值得关注的判断；不足时坦率说明",
-  "deep_insights": [{{"title": "具体动作假设，使用可能/疑似等措辞", "observation": "已观察事实", "inference": "跨板块连接及可能的下一步动作", "why_it_matters": "对竞争格局或经营的含义", "alternative": "替代解释/反证", "next_signal": "验证和推翻条件", "time_horizon": "建议观察窗口", "confidence": "low|medium", "polarity": "positive|negative|mixed|neutral", "evidence_ids": ["输入中的来源 ID"]}}],
   "priority_alerts": [{{"title": "近期具体异动", "priority": "high|medium|low", "observation": "带基线与日期的事实", "inference": "可能解释，尚缺什么印证", "why_it_matters": "业务意义", "alternative": "其他解释", "next_signal": "下一步看什么", "time_horizon": "观察窗口", "confidence": "low|medium", "polarity": "positive|negative|mixed|neutral", "evidence_ids": ["输入中的来源 ID"]}}],
+  "deep_insights": [{{"title": "具体动作假设，使用可能/疑似等措辞", "observation": "已观察事实", "inference": "跨板块连接及可能的下一步动作", "why_it_matters": "对竞争格局或经营的含义", "alternative": "替代解释/反证", "next_signal": "验证和推翻条件", "time_horizon": "建议观察窗口", "confidence": "low|medium", "polarity": "positive|negative|mixed|neutral", "evidence_ids": ["输入中的来源 ID"]}}],
+  "summary": "最值得关注的判断；不足时坦率说明",
   "caveats": ["数据覆盖或口径限制"]
 }}"""
 
@@ -399,7 +435,17 @@ def summarize_overview(conn: sqlite3.Connection, overview: dict, *, timeout: flo
         end=context.get("end") or "",
         overview=json.dumps(model_overview, ensure_ascii=False, separators=(",", ":")),
     )
-    text = call_llm(get_config(conn), OVERVIEW_SUMMARY_SYSTEM, prompt, timeout=timeout)
+    from .overview_evidence import validate_overview_insights
+
+    def validate_first(field, card):
+        candidate = {field: [card]}
+        resolve_evidence_ids(candidate, (field,), overview["evidence"])
+        cards = validate_overview_insights(candidate, overview)[field]
+        if cards:
+            return finding_preview(cards[0])
+
+    with first_grounded_card({"deep_insights", "priority_alerts"}, validate_first):
+        text = call_llm(get_config(conn), OVERVIEW_SUMMARY_SYSTEM, prompt, timeout=timeout)
     try:
         parsed = _extract_json(text)
     except (ValueError, TypeError) as exc:
@@ -413,9 +459,15 @@ def summarize_overview(conn: sqlite3.Connection, overview: dict, *, timeout: flo
         parsed["priority_alerts"] = parsed.get("recent_highlights") if isinstance(parsed.get("recent_highlights"), list) else []
     if not isinstance(parsed.get("caveats"), list):
         parsed["caveats"] = []
-    from .overview_evidence import validate_overview_insights
     resolve_evidence_ids(parsed, ("deep_insights", "priority_alerts"), overview["evidence"])
     return validate_overview_insights(parsed, overview)
+
+
+def finding_preview(card):
+    sources = [str(ref.get("title") or ref.get("text") or ref.get("detail") or "").strip()
+               for ref in card["evidence"]]
+    if any(sources):
+        return {"title": card["title"], "sources": [s[:320] for s in sources if s][:4]}
 
 
 # ---------------------------------------------------------- marketing overview
@@ -451,7 +503,13 @@ def summarize_marketing_overview(conn: sqlite3.Connection, overview: dict) -> di
     prompt = MARKETING_OVERVIEW_SUMMARY_PROMPT.format(
         overview=json.dumps({**overview, "evidence": model_evidence}, ensure_ascii=False, separators=(",", ":")),
     )
-    text = call_llm(get_config(conn), MARKETING_OVERVIEW_SUMMARY_SYSTEM, prompt)
+    def validate_first(_, card):
+        findings = grounded_findings([card], evidence)
+        if findings:
+            return finding_preview(findings[0])
+
+    with first_grounded_card({"findings"}, validate_first):
+        text = call_llm(get_config(conn), MARKETING_OVERVIEW_SUMMARY_SYSTEM, prompt)
     try:
         parsed = _extract_json(text)
     except ValueError as exc:
@@ -538,7 +596,15 @@ def analyze_web_snapshots(conn: sqlite3.Connection, events: list[dict], context:
                 "data": image.get("data") or "",
             },
         })
-    text = call_llm_content(cfg, WEB_ANALYSIS_SYSTEM, content, timeout=180)
+    def validate_first(_, card):
+        matches = [event for event in event_rows if event["date"] == card.get("date")
+                   and event["page"] == card.get("page") and event["date"] and event["page"]]
+        change = card.get("change")
+        if len(matches) == 1 and isinstance(change, str) and change.strip():
+            return {"title": change.strip(), "sources": [f"{matches[0]['date']} · {matches[0]['page']} · 快照对照"]}
+
+    with first_grounded_card({"major_events"}, validate_first):
+        text = call_llm_content(cfg, WEB_ANALYSIS_SYSTEM, content, timeout=180)
     try:
         parsed = _extract_json(text)
         if not isinstance(parsed, dict) or not isinstance(parsed.get("summary"), str) or not parsed["summary"].strip():
@@ -594,6 +660,13 @@ MAP_PROMPT_TEMPLATE = """下面是某品牌的「产品列表」和一批待映�
 - mappings 必须覆盖全部待映射 Listing，每个 Listing 一条。"""
 
 
+def prompt_references(rows: list[dict], prefix: str) -> dict[str, dict]:
+    """Map short prompt labels back to the exact records used for generation."""
+    if all(len(row["id"]) <= 8 for row in rows):
+        return {row["id"]: row for row in rows}
+    return {f"{prefix}{i}": row for i, row in enumerate(rows, 1)}
+
+
 def automap_listings(
     conn: sqlite3.Connection,
     listings: list[dict],
@@ -607,14 +680,17 @@ def automap_listings(
     write back. The caller persists the applied rows.
     """
     cfg = get_config(conn)
-    valid_ids = {p["id"] for p in products}
+    product_refs = prompt_references(products, "P")
+    listing_refs = prompt_references(listings, "L")
     products_text = json.dumps(
-        [{"product_id": p["id"], "name": p.get("name"), "sku": p.get("sku") or "", "category": p.get("category") or ""} for p in products],
+        [{"product_id": ref, "name": p.get("name"), "sku": p.get("sku") or "", "category": p.get("category") or ""}
+         for ref, p in product_refs.items()],
         ensure_ascii=False,
         separators=(",", ":"),
     )
     listings_text = json.dumps(
-        [{"listing_id": l["id"], "title": l.get("title") or "", "asin": l.get("asin") or "", "sku": l.get("sku") or "", "channel": l.get("channel") or ""} for l in listings],
+        [{"listing_id": ref, "title": item.get("title") or "", "asin": item.get("asin") or "",
+          "sku": item.get("sku") or "", "channel": item.get("channel") or ""} for ref, item in listing_refs.items()],
         ensure_ascii=False,
         separators=(",", ":"),
     )
@@ -624,19 +700,20 @@ def automap_listings(
     if not isinstance(raw, list):
         raise LlmError("大模型未返回有效的 mappings 数组")
 
-    listing_ids = {l["id"] for l in listings}
     results: list[dict] = []
     seen: set[str] = set()
     for item in raw:
         if not isinstance(item, dict):
             continue
-        lid = item.get("listing_id")
-        if lid not in listing_ids or lid in seen:
+        ref = item.get("listing_id")
+        if not isinstance(ref, str) or ref not in listing_refs:
+            continue
+        lid = listing_refs[ref]["id"]
+        if lid in seen:
             continue
         seen.add(lid)
-        pid = item.get("product_id")
-        if pid not in valid_ids:
-            pid = None
+        product_ref = item.get("product_id")
+        pid = product_refs[product_ref]["id"] if isinstance(product_ref, str) and product_ref in product_refs else None
         try:
             confidence = float(item.get("confidence")) if item.get("confidence") is not None else None
         except (TypeError, ValueError):
@@ -675,7 +752,7 @@ JD_PROMPT_TEMPLATE = """以下是目标公司「{brand}」在 {start} 至 {end} 
 }}
 
 要求：
-- 完全基于给定职位数据，evidence 必须能对应到上面的岗位或 JD 内容。
+- 完全基于给定职位数据，evidence 写明至少一个输入中的原岗位名称及支持该判断的 JD 要点。
 - business_directions 取 3-6 项，strategic_signals 2-5 条。
 - 若数据稀少也要如实说明，不要夸大。"""
 
@@ -702,7 +779,15 @@ def analyze_jd(conn: sqlite3.Connection, postings: list[dict], context: dict) ->
         count=len(items),
         postings=json.dumps(items, ensure_ascii=False, separators=(",", ":")),
     )
-    text = call_llm(cfg, JD_SYSTEM, prompt, timeout=JD_ANALYSIS_TIMEOUT_SECONDS)
+    def validate_first(_, card):
+        direction, evidence = card.get("direction"), card.get("evidence")
+        if isinstance(direction, str) and direction.strip() and isinstance(evidence, str):
+            sources = [p for p in items if p["title"] and p["title"] in evidence]
+            if sources:
+                return finding_preview({"title": direction.strip(), "evidence": sources})
+
+    with first_grounded_card({"business_directions"}, validate_first):
+        text = call_llm(cfg, JD_SYSTEM, prompt, timeout=JD_ANALYSIS_TIMEOUT_SECONDS)
     try:
         parsed = _extract_json(text)
     except (ValueError, TypeError) as exc:
@@ -791,11 +876,26 @@ def estimate_hiring_org(conn: sqlite3.Connection, context: dict, inputs: dict, c
 
     cfg = get_config(conn)
     radar = inputs["radar"]
+    # The same posting can occur in department, city, city/department and
+    # role-family groups. Send its details once, preserving group membership.
+    postings = {}
+
+    def referenced_group(row):
+        for ref in row["evidence"]:
+            postings[ref["id"]] = ref
+        group = {**row, "evidence": [ref["id"] for ref in row["evidence"]]}
+        if "department_details" in row:
+            group["department_details"] = [referenced_group(item) for item in row["department_details"]]
+        return group
+
+    model_radar = {**radar, **{field: [referenced_group(row) for row in radar[field]]
+                               for field in ("departments", "locations", "role_families")}}
+    model_radar["postings_by_id"] = {rid: {k: v for k, v in ref.items() if k != "id"} for rid, ref in postings.items()}
     prompt = ORG_ESTIMATE_PROMPT.format(
         brand=inputs["brand"],
         public_context=json.dumps(inputs["public_context"], ensure_ascii=False),
         start=context["start"], end=context["end"],
-        radar=json.dumps(radar, ensure_ascii=False, separators=(",", ":")),
+        radar=json.dumps(model_radar, ensure_ascii=False, separators=(",", ":")),
     )
     parsed = _extract_json(call_llm(cfg, ORG_ESTIMATE_SYSTEM, prompt))
     if not isinstance(parsed, dict):

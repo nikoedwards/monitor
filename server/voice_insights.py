@@ -155,8 +155,18 @@ def summarize_voice(conn, records: list[dict], start: str, end: str, packet: dic
             "context": [{**_compact({k: v for k, v in item.items() if k != "url"}, 6), "id": ref} for ref, item in context.items()],
         }
         prompt = INSTRUCTIONS + "\n分析资料：\n" + json.dumps(inputs, ensure_ascii=False, separators=(",", ":"))
+        def validate_first(field, card):
+            if field == "strategic_insights":
+                items = _strategic_insights([card], feedback, context)
+                return ai.finding_preview(items[0]) if items else None
+            issues = _frequent_issues([card], feedback)
+            if issues:
+                return ai.finding_preview({"title": issues[0]["title"],
+                                           "evidence": [feedback[i] for i in _citations(card, feedback)]})
+
         try:
-            parsed = ai._extract_json(ai.call_llm(ai.get_config(conn), SYSTEM, prompt, timeout=VOICE_MODEL_TIMEOUT_SECONDS))
+            with ai.first_grounded_card({"frequent_issues", "strategic_insights"}, validate_first):
+                parsed = ai._extract_json(ai.call_llm(ai.get_config(conn), SYSTEM, prompt, timeout=VOICE_MODEL_TIMEOUT_SECONDS))
         except json.JSONDecodeError as exc:
             raise ai.LlmError("大模型未返回有效的用户之声总结") from exc
         if not isinstance(parsed, dict) or not _string(parsed.get("summary")):

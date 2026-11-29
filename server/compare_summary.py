@@ -198,8 +198,16 @@ def compare_cache_prefix(start, end):
     return f"{VERSION}:{start}:{end}:"
 
 
-def _request_compare_result(cfg, prompt, *, timeout):
-    raw = ai.call_llm(cfg, SYSTEM, prompt, timeout=timeout)
+def _request_compare_result(cfg, prompt, packet, selected, *, timeout):
+    def validate_first(field, card):
+        result = {field: [card]}
+        ai.resolve_evidence_ids(result, (field,), selected)
+        cards = validate_compare_result(result, {**packet, "evidence": selected})[field]
+        if cards:
+            return ai.finding_preview(cards[0])
+
+    with ai.first_grounded_card({"industry_changes", "brand_moves", "opportunities", "risks"}, validate_first):
+        raw = ai.call_llm(cfg, SYSTEM, prompt, timeout=timeout)
     parsed = ai._extract_json(raw)
     if not isinstance(parsed, dict) or not isinstance(parsed.get("summary"), str):
         raise ai.LlmError("大模型未返回有效的行业战略总结，请重试。")
@@ -238,7 +246,7 @@ def compare_summary(conn, start, end, *, refresh=False, cached_only=False):
     try:
         cfg = ai.get_config(conn)
         try:
-            parsed = _request_compare_result(cfg, prompt, timeout=180)
+            parsed = _request_compare_result(cfg, prompt, packet, selected, timeout=180)
         except ai.LlmError as exc:
             cause = exc.__cause__
             if not isinstance(getattr(cause, "reason", cause), TimeoutError):
@@ -246,7 +254,7 @@ def compare_summary(conn, start, end, *, refresh=False, cached_only=False):
             logger.info("Comparison model timed out; retrying with a smaller evidence sample")
             prompt, selected = build_compare_prompt(packet, evidence_budget=RETRY_EVIDENCE_BUDGET)
             brief = "本次只返回证据最强的两条判断和一句行业主线，其他列表使用空数组。\n"
-            parsed = _request_compare_result(cfg, brief + prompt, timeout=120)
+            parsed = _request_compare_result(cfg, brief + prompt, packet, selected, timeout=120)
         ai.resolve_evidence_ids(parsed, ("industry_changes", "brand_moves", "opportunities", "risks"), selected)
         result = {**validate_compare_result(parsed, {**packet, "evidence": selected}), **metadata, "mode": "ai",
                   "evidence_count": len(selected), "generated_at": datetime.now(timezone.utc).isoformat()}

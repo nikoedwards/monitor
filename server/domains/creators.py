@@ -492,6 +492,7 @@ def _roster_brief(
                 "end_date": window[1] if window else None,
             },
             limit=1000,
+            include_sentiment_explanation=False,
         )
         return [
             {

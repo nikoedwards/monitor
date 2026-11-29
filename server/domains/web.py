@@ -630,6 +630,9 @@ def check_monitor(conn: sqlite3.Connection, monitor: dict) -> dict:
     return {"checked": checked, "changed": changed, "change_score": max_score, "summary": summary}
 
 
+_SNAPSHOT_QUERY_LIMIT = 1000
+
+
 def _query_snapshots(
     conn: sqlite3.Connection,
     start: str,
@@ -637,7 +640,7 @@ def _query_snapshots(
     brand_id: str | None = None,
     monitor_id: str | None = None,
     descending: bool = True,
-    limit: int = 1000,
+    limit: int = _SNAPSHOT_QUERY_LIMIT,
     *, ids_only: bool = False,
 ) -> list[dict]:
     source_clauses = [f"({_VALID_CAPTURE_SQL})"]
@@ -738,8 +741,10 @@ def _period_stats(snapshots: list[dict], start: str, end: str) -> dict:
     }
 
 
-def _summary_payload(conn: sqlite3.Connection, brand_id: str | None, monitor_id: str | None, start: str, end: str) -> dict:
-    snapshots = _query_snapshots(conn, start, end, brand_id, monitor_id)
+def _summary_payload(conn: sqlite3.Connection, brand_id: str | None, monitor_id: str | None, start: str, end: str,
+                     *, snapshots: list[dict] | None = None) -> dict:
+    if snapshots is None:
+        snapshots = _query_snapshots(conn, start, end, brand_id, monitor_id)
     current = _period_stats(snapshots, start, end)
     start_day, end_day = date.fromisoformat(start), date.fromisoformat(end)
     period_days = (end_day - start_day).days + 1
@@ -1064,7 +1069,10 @@ def _generate_snapshot_analysis(conn: sqlite3.Connection, brand_id: str | None, 
     if not snapshots:
         raise HTTPException(status_code=400, detail="所选时间范围内没有网页快照")
     snapshot_ids = [snapshot["id"] for snapshot in snapshots]
-    summary = _summary_payload(conn, brand_id, monitor_id, start, end)
+    # Below the cap the two orders contain identical captures. At the cap,
+    # keep the independent descending query for the summary's newest window.
+    current = list(reversed(snapshots)) if len(snapshots) < _SNAPSHOT_QUERY_LIMIT else None
+    summary = _summary_payload(conn, brand_id, monitor_id, start, end, snapshots=current)
     candidates = sorted(
         [snapshot for snapshot in snapshots if _has_meaningful_change(snapshot)],
         key=_effective_score,

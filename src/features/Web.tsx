@@ -4,6 +4,8 @@ import { TimeRangePicker } from "../components/TimeRangePicker";
 import { TrendChart } from "../components/charts";
 import { AsyncProgress, Badge, Button, Card, EmptyState, Field, Input, Modal, SectionTitle, Select, Spinner, StatCard } from "../components/ui";
 import { useDeleteWebSnapshot, useWebAnalysis, useWebMonitors, useWebMutations, useWebSnapshotHistory, useWebSnapshots, useWebSummary } from "../lib/hooks";
+import { CurrentFinding } from "../components/CurrentFinding";
+import type { AnalysisGeneration } from "../lib/analysisCompletion";
 import { fmtDate, fmtDateTime } from "../lib/format";
 import { rangeLabel, useTimeRange } from "../lib/timeRange";
 import type { WebAiAnalysis, WebMonitor, WebSnapshot, WebSummary } from "../lib/api";
@@ -217,6 +219,7 @@ export default function Web() {
         summary={summary}
         analysis={webAnalysis.analysis}
         reading={webAnalysis.isLoading}
+        generation={webAnalysis.generation}
         pending={webAnalysis.pending}
         error={webAnalysis.error}
         onAnalyze={webAnalysis.generate}
@@ -696,6 +699,7 @@ function SnapshotTimeline({ snapshots, loading, brandId, monitorId, rangeText }:
 function SnapshotAnalysisPanel({
   summary,
   analysis,
+  generation,
   pending,
   error,
   onAnalyze,
@@ -703,6 +707,7 @@ function SnapshotAnalysisPanel({
 }: {
   summary?: WebSummary;
   analysis: WebAiAnalysis | null;
+  generation?: AnalysisGeneration;
   pending: boolean;
   error: string;
   reading: boolean;
@@ -732,6 +737,8 @@ function SnapshotAnalysisPanel({
         )}
       />
 
+      <CurrentFinding generation={generation} complete={!!analysis?.model && analysis.model !== "deterministic"}
+        hasEvidence={!!analysis?.major_events?.length} />
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2 rounded-lg p-3" style={{ background: "var(--bg-soft)" }}>
           <div className="text-[13px] font-medium mb-2" style={{ color: "var(--ink)" }}>变化频率趋势</div>

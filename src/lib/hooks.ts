@@ -1,3 +1,4 @@
+import { savedRunCompleted, useAnalysisCompletion, type AnalysisGeneration } from "./analysisCompletion";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -143,6 +144,9 @@ export function useOverview(brandId?: string, range?: TimeRange, marketBrandIds?
 
 export type ExecutiveSummaryResult = {
   mode?: "ai" | "fallback";
+  analysis_run_id?: string;
+  deep_insights?: { title: string; evidence?: unknown[] }[];
+  priority_alerts?: { title: string; evidence?: unknown[] }[];
   summary?: string;
   summary_notice?: string;
   findings?: {
@@ -160,7 +164,7 @@ export type ExecutiveSummaryResult = {
 };
 
 type OverviewSummaryResponse = ExecutiveSummaryResult & {
-  generation?: { status: "running" | "completed" | "failed"; error?: string };
+  generation?: AnalysisGeneration;
 };
 
 type OverviewSummaryState = OverviewSummaryResponse & { pollingSince?: number; takingLonger?: boolean };
@@ -183,7 +187,10 @@ function useExecutiveSummary(scope: "overview" | "marketing/overview", brandId?:
       const polling = previous?.generation?.status === "running";
       const next = await read({ cached_only: polling || range?.preset !== "7d" });
       if (polling && !next.generation) {
-        return { ...previous, ...next, generation: { status: "failed", error: "后台生成已中断，请重试。" } };
+        if (savedRunCompleted(previous?.generation, next.analysis_run_id)) {
+          return { ...next, generation: { ...previous.generation, status: "completed" } };
+        }
+        return { ...previous, ...next, generation: { ...previous.generation, status: "failed", error: "后台生成已中断，请重试。" } };
       }
       const pollingSince = next.generation?.status === "running" ? previous?.pollingSince ?? Date.now() : undefined;
       return { ...next, pollingSince, takingLonger: pollingSince != null && Date.now() - pollingSince >= 120_000 };
@@ -200,6 +207,7 @@ function useExecutiveSummary(scope: "overview" | "marketing/overview", brandId?:
     staleTime: 10 * 60_000,
     gcTime: 24 * 60 * 60_000,
   });
+  useAnalysisCompletion(query.data?.generation, query.refetch);
   const refresh = useMutation({
     mutationKey: queryKey,
     onMutate: () => client.cancelQueries({ queryKey, exact: true }),
@@ -214,6 +222,7 @@ function useExecutiveSummary(scope: "overview" | "marketing/overview", brandId?:
   const takingLonger = running && query.data?.takingLonger === true;
   return {
     data: query.data?.mode ? query.data : undefined,
+    generation: query.data?.generation,
     error: refresh.error?.message || query.error?.message || query.data?.generation?.error,
     pending: refresh.isPending || (!takingLonger && (query.isFetching || running)),
     takingLonger,
@@ -399,32 +408,39 @@ function useFeedbackSummaries(targets: { id: string; title?: string; body: strin
     queryFn: async ({ signal }) => {
       const summaries = readPrepared();
       const pending = targets.filter(record => !summaries[record.id]);
-      // Publish each small batch as it finishes; the original content remains
-      // usable while summaries are generated and persisted on the server.
-      for (let index = 0; index < pending.length && !signal.aborted; index += batchSize) {
-        const batch = pending.slice(index, index + batchSize);
-        try {
-          const response = await api.post<{ summaries: Record<string, CommunityPostSummary> }>(
-            endpoint, { record_ids: batch.map((record) => record.id) },
-          );
-          for (const record of batch) {
-            const item = response.summaries[record.id];
-            if (item?.status === "ready") qc.setQueryData(itemKey(record), item);
+      let next = 0;
+      // The server admits two disjoint feedback batches at once. Put the
+      // short remainder first so the first visible rows finish sooner.
+      const firstSize = pending.length % batchSize || batchSize;
+      async function consume() {
+        while (next < pending.length && !signal.aborted) {
+          const start = next;
+          next += start === 0 ? firstSize : batchSize;
+          const batch = pending.slice(start, next);
+          let stop: "error" | "unconfigured" | undefined;
+          try {
+            const response = await api.post<{ summaries: Record<string, CommunityPostSummary> }>(
+              endpoint, { record_ids: batch.map((record) => record.id) },
+            );
+            for (const record of batch) {
+              const item = response.summaries[record.id];
+              if (item?.status === "ready") qc.setQueryData(itemKey(record), item);
+            }
+            if (signal.aborted) return;
+            Object.assign(summaries, response.summaries);
+            if (Object.values(response.summaries).some((item) => item.status === "unconfigured")) stop = "unconfigured";
+          } catch {
+            stop = "error";
+            for (const record of batch) summaries[record.id] = { status: stop, summary: null };
           }
-          if (signal.aborted) return summaries;
-          Object.assign(summaries, response.summaries);
-          if (Object.values(response.summaries).some((item) => item.status === "unconfigured")) {
-            pending.slice(index + batchSize).forEach((record) => { summaries[record.id] = { status: "unconfigured", summary: null }; });
-            qc.setQueryData(queryKey, { ...summaries });
-            break;
+          if (stop) {
+            for (const record of pending.slice(next)) summaries[record.id] = { status: stop, summary: null };
+            next = pending.length;
           }
-        } catch {
-          pending.slice(index).forEach((record) => { summaries[record.id] = { status: "error", summary: null }; });
-          qc.setQueryData(queryKey, { ...summaries });
-          break;
+          if (!signal.aborted) qc.setQueryData(queryKey, { ...summaries });
         }
-        qc.setQueryData(queryKey, { ...summaries });
       }
+      await Promise.all([consume(), consume()]);
       return summaries;
     },
   });
@@ -517,6 +533,7 @@ export function useInsightsSummary(brandId?: string, dimension?: string, channel
     refetchInterval: (query) => query.state.data?.generation?.status === "running" ? 2000
       : range?.preset === "7d" && query.state.data?.cache_miss ? 60_000 : false,
   });
+  useAnalysisCompletion(query.data?.generation, query.refetch);
   const generate = usePersistentTaskMutation<any, { refresh?: boolean }>(
     storageKey,
     ({ refresh = false }) => api.get<any>(`/api/insights/summary${qs({ ...params, refresh })}`),
@@ -533,6 +550,7 @@ export function useInsightsSummary(brandId?: string, dimension?: string, channel
     generate,
     isGenerating: generate.isPending || generation?.status === "running",
     generationError: generation?.error,
+    generation: query.data?.generation as AnalysisGeneration | undefined,
   };
 }
 
@@ -795,6 +813,7 @@ export function useHiringOrgEstimate(brandId: string) {
     enabled: !!brandId,
     refetchInterval: (query) => query.state.data?.generation?.status === "running" ? 2000 : false,
   });
+  useAnalysisCompletion(query.data?.generation, query.refetch);
   const generate = useMutation({
     mutationFn: (refresh: boolean) => api.post<import("./api").HiringOrgEstimateState>(`/api/hiring/org-estimate${qs({ ...params, refresh, background: true })}`),
     onSuccess: async (data) => {
@@ -841,7 +860,7 @@ function mergeHiringAnalysisStatus<T extends HiringAnalysisRun>(previous: T, upd
     ...previous,
     ...update,
     previous_result: update.headline || update.summary ? update.previous_result : previous.previous_result,
-    generation: update.generation ?? { status: "failed", error: "分析任务已中断，请重新生成。" },
+    generation: update.generation ?? { ...previous.generation, status: "failed", error: "分析任务已中断，请重新生成。" },
   };
 }
 
@@ -863,6 +882,7 @@ export function useHiringStrategicSignals(brandId?: string) {
     retry: retryHiringAnalysis,
     refetchInterval: (query) => query.state.status !== "error" && query.state.data?.generation?.status === "running" ? 2000 : false,
   });
+  useAnalysisCompletion(query.data?.generation, query.refetch);
   const refresh = useMutation({
     mutationFn: (request_id: string) => requestHiringAnalysis(api.get<HiringStrategicSignals>(`/api/hiring/strategic-signals${qs({ ...params, refresh: true, request_id })}`)),
     retry: retryHiringAnalysis,
@@ -1030,6 +1050,7 @@ export function useAnalyzeJd(brandId?: string, range?: TimeRange, filters: { pla
     refetchInterval: (query) => query.state.status !== "error" && query.state.data?.generation?.status === "running" ? 2000
       : range?.preset === "7d" && query.state.data?.cache_miss ? 60_000 : false,
   });
+  useAnalysisCompletion(query.data?.generation, query.refetch);
   const generate = useMutation({
     mutationFn: ({ refresh = false, request_id }: { refresh?: boolean; request_id: string }) => requestHiringAnalysis(api.post<any>(`/api/hiring/analyze${qs({ ...params, refresh, request_id })}`)),
     retry: retryHiringAnalysis,
@@ -1083,7 +1104,7 @@ export function useWebAnalysis(brandId?: string, monitorId?: string, range?: Tim
   const rp = rangeParams(range);
   const queryKey = ["web-analysis", brandId, monitorId, rp];
   type State = (WebAiAnalysis | { cache_miss: true }) & {
-    generation?: { status: "running" | "completed" | "failed"; error?: string };
+    generation?: AnalysisGeneration;
   };
   const request = (options: { cached_only?: boolean; refresh?: boolean }) =>
     api.post<State>(`/api/web/analyze${qs({ brand_id: brandId, monitor_id: monitorId, ...rp, background: true, prepared: range?.preset === "7d", ...options })}`);
@@ -1093,7 +1114,7 @@ export function useWebAnalysis(brandId?: string, monitorId?: string, range?: Tim
       const previous = qc.getQueryData<State>(queryKey);
       const next = await request({ cached_only: true });
       if (previous?.generation?.status === "running" && !next.generation && !("summary" in next)) {
-        return { ...next, generation: { status: "failed" as const, error: "分析任务已中断，请重新生成。" } };
+        return { ...next, generation: { ...previous.generation, status: "failed" as const, error: "分析任务已中断，请重新生成。" } };
       }
       return next;
     },
@@ -1102,6 +1123,7 @@ export function useWebAnalysis(brandId?: string, monitorId?: string, range?: Tim
     refetchInterval: (q) => q.state.data?.generation?.status === "running" ? 2000
       : range?.preset === "7d" && q.state.data && "cache_miss" in q.state.data ? 60_000 : false,
   });
+  useAnalysisCompletion(query.data?.generation, query.refetch);
   const generate = useMutation({
     mutationKey: queryKey,
     mutationFn: (refresh: boolean) => request({ refresh }),
@@ -1114,6 +1136,7 @@ export function useWebAnalysis(brandId?: string, monitorId?: string, range?: Tim
   return {
     isLoading: query.isLoading,
     analysis: query.data && "summary" in query.data ? query.data : null,
+    generation: query.data?.generation,
     pending: generate.isPending || query.data?.generation?.status === "running",
     error: generate.error?.message || query.error?.message || query.data?.generation?.error || "",
     generate: generate.mutate,

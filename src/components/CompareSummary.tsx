@@ -1,3 +1,5 @@
+import { savedRunCompleted, useAnalysisCompletion, type AnalysisGeneration } from "../lib/analysisCompletion";
+import { CurrentFinding } from "./CurrentFinding";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Compass, RefreshCw, Sparkles } from "lucide-react";
 import { api, qs, type CompareFinding as Finding, type StrategySummary } from "../lib/api";
@@ -5,7 +7,8 @@ import { type TimeRange } from "../lib/timeRange";
 import { AsyncProgress, Badge, Button, Card } from "./ui";
 
 type StrategyReply = (StrategySummary | { mode?: undefined; cache_miss?: true }) & {
-  generation?: { status: "running" | "completed" | "failed"; error?: string };
+  generation?: AnalysisGeneration;
+  analysis_run_id?: string;
 };
 
 function keepPreviousSummary(previous: StrategyReply | undefined, next: StrategyReply): StrategyReply {
@@ -65,8 +68,11 @@ export function CompareSummary({ range, brandIds, preview }: { range: TimeRange;
       const previous = qc.getQueryData<StrategyReply>(queryKey);
       const next = await api.get<StrategyReply>(`${endpoint}${qs({ ...params, background: true })}`);
       if (previous?.generation?.status === "running" && !next.generation) {
+        if (next.mode && savedRunCompleted(previous.generation, next.analysis_run_id)) {
+          return { ...next, generation: { ...previous.generation, status: "completed" as const } };
+        }
         return keepPreviousSummary(previous, {
-          ...next, generation: { status: "failed", error: "生成任务已中断，请重试。" },
+          ...next, generation: { ...previous.generation, status: "failed", error: "生成任务已中断，请重试。" },
         });
       }
       return keepPreviousSummary(previous, next);
@@ -77,6 +83,7 @@ export function CompareSummary({ range, brandIds, preview }: { range: TimeRange;
       : range.preset === "7d" && !query.state.data?.mode ? 60_000 : false,
     retry: 2,
   });
+  useAnalysisCompletion(cached.data?.generation, cached.refetch);
   const generate = useMutation({
     mutationKey: queryKey,
     onMutate: () => qc.cancelQueries({ queryKey, exact: true }),
@@ -109,6 +116,8 @@ export function CompareSummary({ range, brandIds, preview }: { range: TimeRange;
         </div>
       </div>
 
+      <CurrentFinding generation={cached.data?.generation} complete={data?.mode === "ai"}
+        hasEvidence={!!(data?.industry_changes.length || data?.brand_moves.length || data?.opportunities.length || data?.risks.length)} />
       {error && <p role="alert" className="text-[13px]" style={{ color: "var(--danger)" }}>{error}</p>}
       {!data && !pending && <div className="rounded-lg p-4" style={{ background: "var(--bg-soft)" }}>
         <p className="text-[14px] font-medium" style={{ color: "var(--ink)" }}>这段时间，行业的竞争重心发生了什么变化？</p>

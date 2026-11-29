@@ -5,6 +5,7 @@ import { fmtNum } from "../lib/format";
 import { AsyncProgress, Badge, Button } from "./ui";
 import { OverviewResearch } from "./OverviewResearch";
 import { VoiceSummaryOpening } from "./VoiceSummaryOpening";
+import { CurrentFinding } from "./CurrentFinding";
 
 function highlightSource(highlight: string, representative: any[] = []) {
   const text = String(highlight || "").toLocaleLowerCase();
@@ -28,7 +29,7 @@ function highlightSource(highlight: string, representative: any[] = []) {
 }
 
 export function ExecutiveSmartSummary({ brandId, range, marketBrandIds, preview }: { brandId?: string; range: TimeRange; marketBrandIds?: string[]; preview?: ExecutiveSummaryResult }) {
-  const { data: analyzed, pending, takingLonger, error, refresh } = useOverviewSummary(brandId, range, marketBrandIds);
+  const { data: analyzed, generation, pending, takingLonger, error, refresh } = useOverviewSummary(brandId, range, marketBrandIds);
   const data = analyzed || preview;
 
   return (
@@ -50,6 +51,8 @@ export function ExecutiveSmartSummary({ brandId, range, marketBrandIds, preview 
       {error && <p role="alert" className="text-[13px]" style={{ color: "var(--danger)" }}>{error}</p>}
       {takingLonger && <p role="status" className="text-[13px]" style={{ color: "var(--mute)" }}>AI 研判耗时较长，仍在后台处理，完成后会自动更新。</p>}
       {!pending && !takingLonger && !error && analyzed?.summary_notice && <p role="status" className="text-[13px]" style={{ color: "var(--mute)" }}>{analyzed.summary_notice}</p>}
+      <CurrentFinding generation={generation} complete={analyzed?.mode === "ai" && !analyzed.summary_notice}
+        hasEvidence={!!(analyzed?.deep_insights?.length || analyzed?.priority_alerts?.length)} />
       {data && <OverviewResearch data={data} brandId={brandId} />}
     </div>
   );
@@ -76,6 +79,8 @@ export function ExecutiveMarketingSummary({ brandId, range, preview }: { brandId
         </div>
       </div>
 
+      <CurrentFinding generation={summary.generation} complete={summary.data?.mode === "ai" && !summary.data.summary_notice}
+        hasEvidence={!!summary.data?.findings?.length} />
       {summary.error && <p role="alert" className="text-[13px]" style={{ color: "var(--danger)" }}>{summary.error}</p>}
       {summary.data?.summary_notice && <p role="status" className="text-[13px]" style={{ color: "var(--mute)" }}>{summary.data.summary_notice}</p>}
       {!!data?.findings?.length && (
@@ -132,6 +137,8 @@ export function SmartSummary({ brandId, dimension, channel, range, filters, labe
         </p>
       )}
 
+      <CurrentFinding generation={summarize.generation} complete={!!data?.summary && data?.record_count > 0}
+        hasEvidence={!!(data?.representative?.length || voiceOpening?.frequent_issues?.length || voiceOpening?.strategic_insights?.length)} />
       {data && (
         <div className="mt-4 space-y-4">
           {voiceOpening ? (

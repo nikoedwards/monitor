@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { CurrentFinding } from "./CurrentFinding";
 import { ChevronRight } from "lucide-react";
 import { Badge, Button, EmptyState, Modal, Spinner } from "./ui";
 import { useHiringStrategicSignals } from "../lib/hooks";
@@ -42,6 +43,8 @@ export function HiringStrategicSignals({ brandId }: { brandId: string }) {
         <Button size="sm" onClick={() => refresh.mutate()} disabled={generating}>{generating ? "推测中…" : "刷新战略推测"}</Button>
       </div>
       {generating && <p role="status" className="mt-2 text-[12px]" style={{ color: "var(--mute)" }}>正在关联各板块的证据，完成后自动更新。</p>}
+      <CurrentFinding generation={data.generation} complete={data.analysis_status === "complete" && !data.previous_result}
+        hasEvidence={data.signals.some(signal => signal.evidence.length > 0)} />
       {issue && <p role="alert" className="mt-2 text-[12px]" style={{ color: "var(--danger)" }}>{issue}</p>}
       {data.analysis_status === "fallback" && <p className="mt-2 text-[12px]" style={{ color: "var(--warning)" }}>{data.caveats.join(" · ")}</p>}
       {(data.analysis_status || data.cached) && <p className="my-3 text-[13px] leading-6" style={{ color: "var(--body)" }}>{data.headline.summary}</p>}

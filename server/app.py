@@ -15,6 +15,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import analysis_jobs
+from .analysis_timing import ANALYSIS_PATHS, time_analysis_request
 from .access_gate import AccessGate
 from .config import DIST, HOST, PORT, SCHEDULER_ENABLED, SNAPSHOT_DIR, apply_credential_overrides
 from .connectors.registry import sync_to_db
@@ -71,7 +73,7 @@ app.add_middleware(
 @app.middleware("http")
 async def secure_snapshot_archives(request, call_next):
     """Force archived HTML into an opaque, offline sandbox even when opened directly."""
-    response = await call_next(request)
+    response = await (time_analysis_request(request, call_next) if request.url.path.lower() in ANALYSIS_PATHS else call_next(request))
     path = request.url.path.lower()
     snapshot_image = path.startswith("/api/web/snapshots/") and path.endswith(("/comparison", "/preview")) and response.status_code < 400
     if path.startswith("/api/") and not snapshot_image and not path.startswith(("/api/media/thumbnail", "/api/media/cache/")):
@@ -100,6 +102,7 @@ for module in (brands, content, creators, sales, web, sources, insights, integra
 
 app.add_route("/mcp", remote_mcp.http_app, methods=["GET", "POST", "DELETE"])
 app.include_router(mcp_keys.router)
+app.include_router(analysis_jobs.router)
 
 
 @app.get("/api/health")

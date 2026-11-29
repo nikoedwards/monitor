@@ -3,6 +3,7 @@ import { BriefcaseBusiness, Building2, ChevronRight, Layers3, MapPin, Users } fr
 import { Badge, Button, Card, EmptyState, Modal, Spinner } from "./ui";
 import { HiringStrategicSignals } from "./HiringStrategicSignals";
 import { useHiringOrgEstimate, useHiringOrgRadar, useSettings } from "../lib/hooks";
+import { CurrentFinding } from "./CurrentFinding";
 import { fmtDateTime, fmtNum } from "../lib/format";
 import { roughHeadcount } from "../lib/hiringHeadcount";
 import type { HiringOrgEstimateGroup, HiringOrgRadarGroup } from "../lib/api";
@@ -73,6 +74,8 @@ export function HiringOrgRadar({ brandId }: { brandId: string }) {
 
   return (
     <Card className="p-0! overflow-hidden">
+      <CurrentFinding generation={estimation.data?.generation} complete={!!data && !!estimate}
+        hasEvidence={!!(estimate?.departments?.some(row => row.evidence_ids?.length) || estimate?.overall?.basis?.length)} />
       <div className="px-4 sm:px-6 py-5 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-[20px] font-semibold tracking-tight" style={{ color: "var(--ink)" }}>组织推演台</h2>
