@@ -93,6 +93,9 @@ def _creator_record_is_relevant(
     """Apply the same evidence gate to new and already stored creator posts."""
     if product_matches or transcript_hit:
         return True
+    if (raw and raw.get("collection_method") == "x_public_oembed" and brand_mentions
+            and raw.get("disclosed_brand_partner") == brand.get("name") and brand.get("name")):
+        return True
     trusted_search_hit = _has_trusted_creator_search_hit(raw, brand, product_queries)
     # Once a brand has a product catalog, a bare brand mention is ambiguous and
     # cannot pass review by itself. This is what prevents person-name collisions

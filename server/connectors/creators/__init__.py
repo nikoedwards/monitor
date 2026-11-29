@@ -50,4 +50,7 @@ def pick_provider(platform: str, conn: sqlite3.Connection) -> CreatorProvider | 
             from .x_api import XApiCreatorProvider
 
             return XApiCreatorProvider(bearer_token)
+        from .index_search import IndexedCreatorProvider
+
+        return IndexedCreatorProvider("x")
     return None

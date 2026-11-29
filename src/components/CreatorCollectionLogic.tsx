@@ -40,13 +40,13 @@ const PLATFORMS = [
   {
     name: "X",
     color: "#111827",
-    summary: "通过官方 X API v2 搜索公开帖子",
+    summary: "按关键词检索公开索引并核对 X 原帖",
     steps: [
-      "在系统设置中配置 X Bearer Token；X 的未登录网页没有稳定的免费搜索接口。",
-      "按品牌名、监控关键词、产品名和别名调用 recent search，读取正文、发布时间、作者和公开互动指标。",
-      "X recent search 最多覆盖最近 7 天，系统仍按当前任务窗口做二次过滤。",
+      "默认通过公开索引搜索品牌词、产品名和别名，读取 X 公开嵌入的作者、正文和帖子链接。",
+      "由原帖 ID 确定发布时间，按任务窗口过滤，同一原帖仅入库一次。",
+      "配置有近期搜索权限的 Bearer Token 后，使用官方 API 搜索并读取公开互动指标。",
     ],
-    note: "需要 X API 权限；无 Token 时 X 连接器会显示需配置，不会把网页失败误报成 0 条数据。",
+    note: "公开索引每次最多核验最近 4 条候选，可在数据源控制台补采近 7 天。",
   },
 ] as const;
 
@@ -71,7 +71,7 @@ export function CreatorCollectionLogic({ compact = false }: Props) {
         <span className="flex min-w-0 items-center gap-2">
           <Search size={14} style={{ color: "var(--accent)" }} />
           <span className="text-[13px] font-medium" style={{ color: "var(--ink)" }}>平台采集逻辑</span>
-          <span className="truncate text-[11px]" style={{ color: "var(--mute)" }}>公开内容 · 每日窗口 · X 需 Bearer Token</span>
+          <span className="truncate text-[11px]" style={{ color: "var(--mute)" }}>公开内容 · 每日窗口</span>
         </span>
         <ChevronDown size={15} className="shrink-0" style={{ color: "var(--mute)" }} />
       </summary>

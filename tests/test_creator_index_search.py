@@ -11,6 +11,29 @@ from server.fetchers import FetchError
 
 
 class IndexedCreatorTests(unittest.TestCase):
+    @patch("server.connectors.creators.index_search.fetch_json")
+    def test_x_public_embed_verifies_identity_body_and_original_timestamp(self, fetch):
+        url = "https://x.com/reviewer/status/2126322572815978804"
+        fetch.return_value = {"url": url.replace("x.com", "twitter.com"), "author_name": "Reviewer",
+                              "html": "<blockquote><p>PLAUD’s Note Pro</p>Unrelated attribution</blockquote>"}
+        post = _read_post("x", url)
+        self.assertEqual((post.body, post.author_handle, post.occurred_at[:10]), ("PLAUD’s Note Pro", "reviewer", "2026-11-27"))
+        self.assertNotIn("headers", fetch.call_args.kwargs)
+        for bad in (url.replace("reviewer", "other"), url[:-1] + "5"):
+            with self.assertRaises(FetchError):
+                _read_post("x", bad)
+        fetch.reset_mock()
+        with self.assertRaises(FetchError):
+            _read_post("x", url.replace("x.com", "example.com"))
+        fetch.assert_not_called()
+
+    @patch("server.connectors.creators.index_search._index_links", return_value=[])
+    def test_x_empty_index_has_limited_coverage(self, links):
+        from server.connectors.registry import BY_ID
+        self.assertFalse(BY_ID["x_search"].needs_credentials)
+        result = IndexedCreatorProvider("x").collect(None, {}, ["PLAUD"])
+        self.assertEqual((len(result), result.status), (0, "index_empty"))
+
     @patch("server.connectors.creators.index_search.fetch_text")
     def test_instagram_reads_only_requested_media(self, fetch):
         media = {"code": "real", "pk": "24", "user": {"username": "reviewer"}, "taken_at": 1704067200,

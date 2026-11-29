@@ -15,6 +15,7 @@ const STATUS_LABELS: Record<string, string> = {
   partial: "采集受限",
   profile_only: "仅获取主页",
   index_limited: "已采集部分索引结果",
+  index_empty: "公开索引无匹配",
   rate_limited: "平台限流",
   permission_denied: "缺少搜索权限",
   payment_required: "需补充额度",

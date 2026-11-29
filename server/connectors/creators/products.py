@@ -179,6 +179,9 @@ def match_record_to_products(record: dict, products: list[dict]) -> list[dict]:
             raw = {}
     official_brand = _normal(raw.get("official_account_brand")) if isinstance(raw, dict) else ""
     caption = _normal(f"{record.get('title') or ''} {record.get('body') or ''}")
+    # English copy can render a catalog name as "Brand’s Model".
+    if re.search(r"['’]s\s", caption):
+        text += " " + re.sub(r"['’]s(?=\s)", "", caption)
     if isinstance(raw, dict):
         # Search queries are discovery metadata, not proof that the returned
         # content actually mentions a product. Keep provider-derived content

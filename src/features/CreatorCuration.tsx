@@ -345,7 +345,7 @@ export function CreatorCuration({
         ) : (
           <EmptyState
             title="候选池还是空的"
-            hint="配置 X Bearer Token 后可同步 X；IG / TikTok / YouTube 支持公开内容采集或先导入主页。手动候选也可以先审核和进入观察池。"
+            hint="X 支持公开关键词索引。Instagram、TikTok 和 YouTube 支持公开内容采集，也可以先导入候选主页。"
             action={<Button variant="primary" onClick={() => setImportOpen(true)}><Upload size={14} /> 导入第一批红人</Button>}
           />
         )}

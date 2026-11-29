@@ -103,9 +103,8 @@ REGISTRY: list[ConnectorSpec] = [
     ),
     ConnectorSpec(
         id="x_search", name="X 红人关键词发现", category="creators", dimension="marketing",
-        tier=2, vendor="X API v2", sync_mode="scheduled", cadence="daily",
-        credential_key="x_bearer_token",
-        notes="使用 X API v2 recent search 获取最近 7 天公开帖子，需要 X Bearer Token。",
+        tier=1, vendor="公开索引 / X", sync_mode="scheduled", cadence="daily",
+        notes="默认通过公开关键词索引发现 X 原帖，通过 X 公开嵌入核对作者和正文。可选用已授权的 X API 近期搜索。",
         collect=creator_runner.collect_x,
     ),
     ConnectorSpec(

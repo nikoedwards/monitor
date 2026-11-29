@@ -8,11 +8,37 @@ from email.utils import parsedate_to_datetime
 from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree as ET
 
-from ...fetchers import FetchError, fetch_bytes, fetch_text
+from ...fetchers import FetchError, fetch_bytes, fetch_json, fetch_text
+from ...util import html_fragment_to_text
 from ..base import CollectionBatch
 from ..public_social import _json_script, instagram_posts_from_feed, tiktok_posts_from_data
 from ..social_discovery import INDEX_LIMIT, _index_destinations
-from .base import CreatorProvider, collection_since, recent_creator_posts
+from .base import CreatorPost, CreatorProvider, collection_since, recent_creator_posts
+
+
+def _x_public_post(target):
+    """Verify the indexed status against X's public embed before using its text."""
+    pattern = r"https://(?:www\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/status/([0-9]{15,20})/?"
+    match = re.fullmatch(pattern, target.split("?", 1)[0], re.I)
+    if not match:
+        raise FetchError("索引结果未提供有效的 X 原帖链接。")
+    handle, post_id = match.groups()
+    url = f"https://x.com/{handle}/status/{post_id}"
+    embed = fetch_json("https://publish.twitter.com/oembed?" + urlencode({
+        "url": url, "omit_script": "true", "hide_thread": "true",
+    }), timeout=12)
+    canonical = re.fullmatch(pattern, str(embed.get("url", "")), re.I) if isinstance(embed, dict) else None
+    if not canonical or canonical[1].lower() != handle.lower() or canonical[2] != post_id:
+        raise FetchError("X 公开嵌入未确认原帖作者和帖子 ID。")
+    caption = re.search(r"<p\b[^>]*>(.*?)</p>", str(embed.get("html") or ""), re.I | re.S)
+    body = html_fragment_to_text(caption[1]) if caption else ""
+    if not body:
+        raise FetchError("X 公开嵌入未返回原帖正文。")
+    published = datetime.fromtimestamp(((int(post_id) >> 22) + 1288834974657) / 1000, timezone.utc)
+    return CreatorPost(platform="x", external_id=post_id, url=url, title=body[:200], body=body,
+                       author=embed.get("author_name") or handle, author_handle=handle.lower(),
+                       author_url=f"https://x.com/{handle}", occurred_at=published.isoformat(),
+                       raw={"collection_method": "x_public_oembed", "date_source": "x_post_id"})
 
 
 def _instagram_media(html, code):
@@ -34,6 +60,8 @@ def _instagram_media(html, code):
 
 
 def _read_post(platform, target):
+    if platform == "x":
+        return _x_public_post(target)
     parsed = urlsplit(target)
     hosts = {platform + ".com", "www." + platform + ".com"}
     if parsed.scheme != "https" or parsed.netloc.lower() not in hosts:
@@ -88,9 +116,12 @@ def _index_links(platform, terms, brand):
     if channel is None:
         raise FetchError("公开搜索索引未返回结果列表。")
     candidates = {}
+    hosts = {platform + ".com", "www." + platform + ".com"}
+    if platform == "x":
+        hosts.update({"twitter.com", "www.twitter.com"})
     for row in channel.findall("item"):
         source = row.find("source")
-        if source is None or urlsplit(source.get("url", "")).hostname not in {platform + ".com", "www." + platform + ".com"}:
+        if source is None or urlsplit(source.get("url", "")).hostname not in hosts:
             continue
         link = row.findtext("link") or ""
         if not re.fullmatch(r"https://news\.google\.com/rss/articles/[A-Za-z0-9_-]+(?:\?[^#\s]*)?", link):
@@ -111,6 +142,8 @@ def indexed_posts(platform, brand, queries):
             terms.setdefault(_compact(query), query.lstrip("#"))
     links = _index_links(platform, terms.values(), brand) if terms else []
     if not links:
+        if platform == "x":
+            return CollectionBatch(status="index_empty", error="当前窗口的公开索引未收录匹配的 X 帖子。")
         return CollectionBatch()
     targets = _index_destinations(links[:INDEX_LIMIT], report_rate_limit=True)
     posts = {}
@@ -124,6 +157,12 @@ def indexed_posts(platform, brand, queries):
         matches = [term for key, term in terms.items() if key in _compact(post.body)]
         if matches and recent_creator_posts([post], brand):
             post.raw.update(index_url=link, matched_queries=matches)
+            name = str(brand.get("name") or "").strip()
+            if platform == "x" and name and re.search(
+                rf"\b(?:supported by|sponsored by|(?:paid |in )?partnerships? with)\s*[:：]?\s*@?{re.escape(name)}(?!\w)",
+                post.body, re.I,
+            ):
+                post.raw["disclosed_brand_partner"] = name
             posts[post.external_id] = post
     if failures:
         status = "rate_limited" if any("429" in msg for msg in failures) else "partial"
@@ -137,7 +176,7 @@ def indexed_posts(platform, brand, queries):
 class IndexedCreatorProvider(CreatorProvider):
     name = "indexed_creator_search"
 
-    def __init__(self, platform, profiles):
+    def __init__(self, platform, profiles=None):
         self.platform = platform
         self.profiles = profiles
 
@@ -147,6 +186,8 @@ class IndexedCreatorProvider(CreatorProvider):
         except (FetchError, OSError, ValueError, ET.ParseError) as exc:
             status = "rate_limited" if "429" in str(exc) else "error"
             indexed = CollectionBatch(status=status, error=f"公开原帖搜索失败。{exc}")
+        if self.profiles is None:
+            return indexed
         try:
             profiles = self.profiles.collect(conn, {**brand, "_verified_creator_index": bool(indexed)}, queries)
         except (FetchError, OSError, ValueError) as exc:

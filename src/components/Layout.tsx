@@ -135,7 +135,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             X API：{data?.x_configured ? <Badge tone="positive">已配置</Badge> : <Badge tone="warning">未配置</Badge>}
             {data?.x_configured && data?.x_key_hint && <span>当前：{data.x_key_hint}</span>}
           </div>
-          <Field label={data?.x_configured ? "Bearer Token（已保存，留空表示不修改）" : "Bearer Token"} hint="可选。官方账号默认检查公开索引；配置后可读取账号时间线并启用红人搜索。">
+          <Field label={data?.x_configured ? "Bearer Token（已保存，留空表示不修改）" : "Bearer Token"} hint="可选。官方账号和红人关键词默认使用公开索引。配置后可调用 X API 获取近期搜索结果和时间线。">
             <Input type="password" value={form.x_bearer_token || ""} onChange={(e) => set("x_bearer_token", e.target.value)} placeholder="X API Bearer Token" />
           </Field>
           <div className="flex items-center gap-2 text-[13px] mb-1" style={{ color: "var(--mute)" }}>
