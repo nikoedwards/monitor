@@ -8,6 +8,25 @@ from test_publication_traffic import PUBLICATIONS_SCHEMA
 
 
 class MarketingSummaryTests(unittest.TestCase):
+    def test_creator_analysis_uses_reported_counts_and_keeps_platform_ties(self):
+        records = [
+            {"platform": "youtube", "metrics": {"views": "90", "is_sponsored": True}, "title": "Review"},
+            {"platform": "youtube", "metrics": {"views": 0, "is_sponsored": False}},
+            {"platform": "tiktok", "metrics": {"views": 10}},
+            {"platform": "tiktok", "metrics": {}},
+        ]
+        with sqlite3.connect(":memory:") as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute(PUBLICATIONS_SCHEMA)
+            with patch("server.domains.content.query_records", return_value=records):
+                result = marketing_summary(conn=conn, channel="creators")["creator_analysis"]
+        self.assertEqual(result["total"], 4)
+        self.assertEqual(result["leading_platforms"], ["tiktok", "youtube"])
+        self.assertEqual(result["leading_count"], 2)
+        self.assertEqual((result["sponsor_tagged"], result["sponsor_classified"]), (1, 2))
+        self.assertEqual((result["total_views"], result["measured_views"]), (100, 3))
+        self.assertEqual(result["peak"], {"title": "Review", "views": 90, "url": ""})
+
     def community_summary(self, records):
         with sqlite3.connect(":memory:") as conn:
             conn.row_factory = sqlite3.Row

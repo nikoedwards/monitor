@@ -95,3 +95,15 @@ class AiRequestTests(unittest.TestCase):
         with patch.object(ai, "get_config", return_value={}), patch.object(ai, "call_llm", return_value=json.dumps(result)):
             summary = ai.summarize_records(None, [{"url": url}], {})
         self.assertEqual([{"title": "Example", "why": "Reason", "url": url}], summary["representative"])
+
+    def test_creator_statistics_use_only_the_records_in_the_prompt(self):
+        records = [{"platform": "youtube", "metrics": {"views": 0}} for _ in range(ai.RECORD_SUMMARY_LIMIT)]
+        records.append({"metrics": {"views": 99999}})
+        with patch.object(ai, "get_config", return_value={}), patch.object(ai, "call_llm", return_value="{}") as model:
+            ai.summarize_records(None, records, {"channel": "creators"})
+        prompt = model.call_args.args[2]
+        stats = json.loads(prompt.split("本次输入样本的实测统计：")[1].splitlines()[0])
+        self.assertEqual(stats["measured_views"], ai.RECORD_SUMMARY_LIMIT)
+        self.assertEqual(stats["total_views"], 0)
+        self.assertIsNone(stats["peak"])
+        self.assertEqual(stats["sponsor_classified"], 0)

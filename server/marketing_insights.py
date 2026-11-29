@@ -1,11 +1,45 @@
 """Evidence and editorial selection for the marketing overview."""
 from __future__ import annotations
 
+from collections import Counter
 from urllib.parse import urlsplit
 
 
 LABELS = {"media": "媒体", "creators": "达人", "community": "社群", "social": "官方社交", "ads": "广告"}
 EMPTY = "本期证据不足，暂无可确认的营销洞察。"
+
+
+def creator_data_analysis(records: list[dict]) -> dict:
+    platforms = Counter()
+    tagged = classified = measured = total_views = 0
+    peak = None
+    for record in records:
+        if record.get("platform"):
+            platforms[record["platform"]] += 1
+        metrics = record.get("metrics") or {}
+        if isinstance(metrics.get("is_sponsored"), bool):
+            classified += 1
+            tagged += int(metrics["is_sponsored"])
+        views = metrics.get("views")
+        if isinstance(views, str) and views.strip().isascii() and views.strip().isdecimal():
+            views = int(views.strip())
+        if type(views) is not int or views < 0:
+            continue
+        measured += 1
+        total_views += views
+        if views and (peak is None or views > peak["views"]):
+            peak = {"title": record.get("title") or "", "views": views, "url": record.get("url") or ""}
+    leading_count = max(platforms.values(), default=0)
+    return {
+        "total": len(records),
+        "leading_platforms": sorted(p for p, n in platforms.items() if n == leading_count),
+        "leading_count": leading_count,
+        "sponsor_classified": classified,
+        "sponsor_tagged": tagged,
+        "measured_views": measured,
+        "total_views": total_views,
+        "peak": peak,
+    }
 
 
 def content_examples(records: list[dict]) -> list[dict]:
