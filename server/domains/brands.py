@@ -121,7 +121,7 @@ def analyze_brand(payload: BrandAnalyzeIn):
         "final_url": page.get("final_url"),
         "name": clean_text(meta.get("og:site_name") or page.get("title")),
         "description": clean_text(meta.get("description") or meta.get("og:description")),
-        "logo_url": meta.get("og:image") or page.get("icon_url"),
+        "logo_url": page.get("icon_url") or meta.get("og:image"),
         "official_website": page.get("final_url"),
         "social_links": social_links,
         "ecommerce_links": ecommerce_links,
