@@ -487,6 +487,8 @@ def _generate_insights_summary(conn: sqlite3.Connection, brand_id: str | None, d
                     }, record_sources=(("marketing", "media"), ("marketing", "ads"), ("hiring", None)))
             result = summarize_voice(conn, records, start, end, cross_domain)
         else:
+            if channel == "creators":
+                records = records[:ai.RECORD_SUMMARY_LIMIT]
             result = ai.summarize_records(conn, records, {"start": start, "end": end, "channel": channel, "dimension": dimension, "filters": filters})
     except ai.LlmError as exc:
         raise HTTPException(status_code=502, detail=str(exc))

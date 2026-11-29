@@ -24,6 +24,8 @@ from urllib.request import Request, urlopen
 
 from .ai_stream import first_grounded_card, observe_text, publish_finding, read_message
 
+from .marketing_insights import creator_data_analysis
+
 logger = logging.getLogger("uvicorn.error.monitor.ai")
 analysis_trace = ContextVar("analysis_trace", default="-")
 _inflight_lock = threading.Lock()
@@ -294,6 +296,7 @@ def draft_brand(conn: sqlite3.Connection, keyword: str) -> dict:
 
 
 # ---------------------------------------------------------- insight summary
+RECORD_SUMMARY_LIMIT = 120
 SUMMARY_SYSTEM = (
     "你是品牌舆情与社群分析助手。基于用户给出的真实记录，输出简洁、可执行的中文洞察。"
     "只依据给定数据，不要编造事实或链接。仅返回一个 JSON 对象，不要任何解释或 markdown 围栏。"
@@ -323,7 +326,7 @@ def summarize_records(conn: sqlite3.Connection, records: list[dict], context: di
     """Generate an LLM insight summary over a set of records (brand + range + channel)."""
     cfg = get_config(conn)
     items = []
-    for i, r in enumerate(records[:120], 1):
+    for i, r in enumerate(records[:RECORD_SUMMARY_LIMIT], 1):
         items.append({
             "id": f"R{i}",
             "title": (r.get("title") or "")[:160],
@@ -346,6 +349,14 @@ def summarize_records(conn: sqlite3.Connection, records: list[dict], context: di
         count=len(items),
         records=json.dumps(items, ensure_ascii=False, separators=(",", ":")),
     )
+    if context.get("channel") == "creators":
+        stats = creator_data_analysis(records[:len(items)])
+        prompt += (
+            "\n本次输入样本的实测统计：" + json.dumps(stats, ensure_ascii=False)
+            + "\n在总结中结合内容主题解读最值得关注的数字，写清条数与占比的分母。"
+            "赞助标记比例仅基于有判定的记录；播放集中度仅基于有播放读数的内容。"
+            "不要把未标记当作自然口碑，也不要从播放量推断销量或转化。"
+        )
     records_by_ref = {item["id"]: item for item in items}
 
     def validate_first(_, card):

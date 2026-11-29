@@ -15,7 +15,7 @@ from .. import ai
 from ..analysis_jobs import analysis_job
 from ..community_summaries import cached_summaries, summarize_community_records
 from ..connectors.publications import enrich_publication, publication_domain_hint, publication_needs_network
-from ..marketing_insights import EMPTY as MARKETING_EMPTY, content_examples, grounded_findings, marketing_evidence, rule_findings
+from ..marketing_insights import EMPTY as MARKETING_EMPTY, content_examples, creator_data_analysis, grounded_findings, marketing_evidence, rule_findings
 from ..nlp import VOC_ACTION_STATUSES, team_for_records
 from ..records import insert_record, record_to_dict, upsert_ad_observation
 from ..schemas import CommunitySummariesIn, ImportIn, RecordIn, VocActionIn, VocActionUpdate
@@ -1035,6 +1035,7 @@ def marketing_summary(
         "posts": posts,
         "replies": replies,
         "total_community_views": sum(community_views) if community_views else None,
+        **({"creator_analysis": creator_data_analysis(records)} if channel == "creators" else {}),
         "community_view_records": len(community_views),
         "total_views": social_totals["views"],
         "total_likes": social_totals["likes"],
