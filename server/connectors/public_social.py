@@ -16,6 +16,7 @@ from typing import Any
 
 from ..fetchers import FetchError, fetch_text
 from ..browser_jobs import chromium_args, restrict_resources, run_browser_job
+from .base import CollectionBatch
 from .creators.base import CreatorPost
 
 _BROWSER_USER_AGENT = (
@@ -851,6 +852,56 @@ def tiktok_posts_from_data(
     return posts
 
 
+def _tiktok_embed_posts(account_url: str, handle: str, limit: int) -> list[CreatorPost]:
+    path = f"/embed/@{handle}"
+    html = fetch_text(f"https://www.tiktok.com{path}", timeout=15)
+    state = _json_script(html, "__FRONTITY_CONNECT_STATE__")
+    feed = state.get("source", {}).get("data", {}).get(path) or {}
+    user = feed.get("userInfo") or {}
+    videos = feed.get("videoList")
+    if (feed.get("isError") or user.get("privateAccount") or not isinstance(videos, list)
+            or str(user.get("uniqueId", "")).casefold() != handle.casefold()):
+        raise FetchError("TikTok 未提供该账号的公开嵌入视频列表。")
+    profile = {"user": user, "stats": user}
+    entries = []
+    failures = 0
+    for video in videos[:limit]:
+        if video.get("privateItem"):
+            continue
+        video_id = str(video.get("id") or "")
+        if not video_id.isdecimal():
+            failures += 1
+            continue
+        url = f"https://www.tiktok.com/@{handle}/video/{video_id}"
+        try:
+            state = _json_script(fetch_text(url, timeout=10), "__UNIVERSAL_DATA_FOR_REHYDRATION__")
+            detail = state.get("__DEFAULT_SCOPE__", {}).get("webapp.video-detail", {})
+            item = (detail.get("itemInfo") or {}).get("itemStruct") or {}
+            if str(item.get("id")) != video_id or not _timestamp(item.get("createTime")):
+                raise FetchError("TikTok 未返回视频发布时间。")
+        except FetchError:
+            failures += 1
+            continue
+        stats = item.get("statsV2") or item.get("stats") or {}
+        entries.append({
+            "id": video_id, "webpage_url": url, "description": item.get("desc") or video.get("desc"),
+            "timestamp": item["createTime"], "thumbnail": video.get("coverUrl"),
+            "view_count": stats.get("playCount", video.get("playCount")), "like_count": stats.get("diggCount"),
+            "comment_count": stats.get("commentCount"), "repost_count": stats.get("shareCount"),
+        })
+    posts = tiktok_posts_from_data(profile, entries, account_url)
+    for post, entry in zip(posts, entries):
+        post.raw["collection_method"] = "tiktok_public_embed"
+        post.thumbnail_url = entry["thumbnail"] or ""
+        post.avatar_url = user.get("avatarThumbUrl") or ""
+    if failures:
+        message = f"TikTok 有 {failures} 条公开视频详情未能读取。"
+        if not posts:
+            raise FetchError(message)
+        return CollectionBatch(posts, status="partial", error=message)
+    return posts
+
+
 def collect_tiktok_public(account_url: str, handle: str, *, limit: int = _MAX_POSTS) -> list[CreatorPost]:
     """Load one public TikTok account without paid data providers."""
     profile: dict = {}
@@ -862,10 +913,28 @@ def collect_tiktok_public(account_url: str, handle: str, *, limit: int = _MAX_PO
         # temporarily unavailable, so retain the partial result.
         profile_error = str(exc)[:300]
 
-    entries = _tiktok_playlist(f"https://www.tiktok.com/@{handle}", limit)
+    try:
+        entries = _tiktok_playlist(f"https://www.tiktok.com/@{handle}", limit)
+    except FetchError as exc:
+        profile_error = str(exc)
+        entries = []
     posts = tiktok_posts_from_data(profile, entries, account_url, profile_error=profile_error)
+    if posts and all(post.occurred_at for post in posts):
+        return posts
     stats = (profile.get("statsV2") or profile.get("stats")) if isinstance(profile, dict) else {}
     expected = _number((stats or {}).get("videoCount")) if isinstance(stats, dict) else None
-    if not posts and expected:
-        raise FetchError("TikTok 账号存在公开视频，但本次未解析到内容，可能被限流或页面结构已变化。")
-    return posts
+    if expected == 0 and not posts:
+        return []
+    try:
+        embedded = _tiktok_embed_posts(account_url, handle, limit)
+    except FetchError as exc:
+        if posts:
+            return CollectionBatch(posts, status="partial", error=str(exc))
+        raise
+    if not embedded and (posts or expected):
+        raise FetchError("TikTok 账号存在公开视频，但未能读取视频详情。")
+    if posts:
+        by_id = {post.external_id: post for post in posts}
+        by_id.update((post.external_id, post) for post in embedded)
+        return CollectionBatch(by_id.values(), status=getattr(embedded, "status", "ok"), error=getattr(embedded, "error", ""))
+    return embedded

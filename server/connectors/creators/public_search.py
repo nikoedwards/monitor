@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 from ...fetchers import FetchError, fetch_page
 from ...util import clean_text
 from ..public_social import collect_instagram_public, collect_tiktok_public
+from ..base import CollectionBatch
 from .base import CreatorPost, CreatorProvider, collection_since, recent_creator_posts
 
 _BING = "https://www.bing.com/search"
@@ -120,6 +121,7 @@ class PublicSearchCreatorProvider(CreatorProvider):
         posts: dict[str, CreatorPost] = {}
         candidates: list[tuple[str, str, str]] = []
         seen_profiles: set[str] = set()
+        official_handles: set[str] = set()
         discovery_failures: list[str] = []
         discovery_succeeded = 0
         cadence = str(brand.get("_collection_cadence") or "daily")
@@ -136,6 +138,23 @@ class PublicSearchCreatorProvider(CreatorProvider):
             if profile and handle:
                 candidates.append((profile, handle, "configured_account"))
                 seen_profiles.add(profile)
+                official_handles.add(handle)
+        if brand.get("id"):
+            rows = conn.execute(
+                "SELECT url, channel FROM links WHERE brand_id = ? AND platform = ? "
+                "AND dimension = 'marketing' AND channel IN ('social', 'creators') "
+                "AND status = 'active' ORDER BY created_at, id",
+                (brand["id"], self.platform),
+            )
+            for url, channel in rows:
+                profile, handle = _profile_url(self.platform, url or "")
+                if profile and channel == "social":
+                    official_handles.add(handle)
+                if profile and profile not in seen_profiles:
+                    candidates.append((profile, handle, "configured_account"))
+                    seen_profiles.add(profile)
+                if len(candidates) >= _MAX_CANDIDATES:
+                    break
         # Manual candidates are an explicit, durable discovery source. This is
         # useful when a search engine does not index a public Instagram/TikTok
         # profile even though its page is directly readable.
@@ -149,6 +168,8 @@ class PublicSearchCreatorProvider(CreatorProvider):
         except sqlite3.OperationalError:
             candidate_rows = []
         for row in candidate_rows:
+            if len(candidates) >= _MAX_CANDIDATES:
+                break
             candidate_url = row[0] or ""
             candidate_handle = row[1] or ""
             profile, handle = _profile_url(self.platform, str(candidate_url))
@@ -166,6 +187,8 @@ class PublicSearchCreatorProvider(CreatorProvider):
                 if len(candidates) >= _MAX_CANDIDATES:
                     break
         for query in [str(q).strip() for q in queries[:_MAX_QUERIES] if str(q).strip()]:
+            if len(candidates) >= _MAX_CANDIDATES:
+                break
             try:
                 discovered = discover_profile_urls(self.platform, query, cadence=cadence, since=since)
                 discovery_succeeded += 1
@@ -182,10 +205,12 @@ class PublicSearchCreatorProvider(CreatorProvider):
             if len(candidates) >= _MAX_CANDIDATES:
                 break
 
-        if discovery_succeeded == 0 and discovery_failures:
+        if not candidates and discovery_succeeded == 0 and discovery_failures:
             raise FetchError(
                 f"Bing {self.platform} 关键词发现失败：{discovery_failures[0]}"
             )
+        if not candidates:
+            return CollectionBatch(status="partial", error="未找到可读取的公开主页。请添加品牌监控主页，或在设置中配置 Ensemble Data Token。")
 
         profile_failures: list[str] = []
         profiles_succeeded = 0
@@ -195,6 +220,8 @@ class PublicSearchCreatorProvider(CreatorProvider):
                     profile_posts = collect_instagram_public(profile, handle, limit=self.max_results)
                 else:
                     profile_posts = collect_tiktok_public(profile, handle, limit=self.max_results)
+                if getattr(profile_posts, "error", ""):
+                    profile_failures.append(profile_posts.error)
                 profiles_succeeded += 1
             except (FetchError, OSError, ValueError) as exc:
                 profile_failures.append(str(exc)[:160])
@@ -202,9 +229,14 @@ class PublicSearchCreatorProvider(CreatorProvider):
             for post in recent_creator_posts(profile_posts or [], brand):
                 post.raw.setdefault("collection_method", "bing_public_search")
                 post.raw["discovery_query"] = query
+                if post.author_handle.casefold() == handle and handle in official_handles:
+                    post.raw["official_account_brand"] = brand.get("name") or ""
                 posts.setdefault(f"{post.platform}:{post.external_id}", post)
         if candidates and profiles_succeeded == 0 and profile_failures:
             raise FetchError(
                 f"{self.platform} 公开主页采集失败：{profile_failures[0]}"
             )
+        failures = profile_failures + discovery_failures
+        if failures:
+            return CollectionBatch(posts.values(), status="partial", error=f"部分主页或搜索未能读取：{failures[0]}")
         return list(posts.values())

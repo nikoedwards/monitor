@@ -13,6 +13,7 @@ from urllib.parse import quote_plus
 
 from ...fetchers import FetchError, fetch_json
 from ...util import clean_text
+from ..base import CollectionBatch
 from .base import CreatorPost, CreatorProvider, collection_since, recent_creator_posts
 
 _API = "https://api.x.com/2/tweets/search/recent"
@@ -69,7 +70,7 @@ class XApiCreatorProvider(CreatorProvider):
         successful_queries = 0
         for query in [str(item).strip() for item in queries if str(item).strip()][:8]:
             try:
-                data = self._search(query, start_time=start, end_time=now)
+                data = self._search(query, start_time=start)
                 successful_queries += 1
             except FetchError as exc:
                 failures.append(str(exc)[:240])
@@ -90,16 +91,18 @@ class XApiCreatorProvider(CreatorProvider):
                         matched.append(query)
         if successful_queries == 0 and failures:
             raise FetchError(f"X API recent search 失败：{failures[0]}")
-        return recent_creator_posts(list(posts.values()), brand)
+        recent = recent_creator_posts(list(posts.values()), brand)
+        if failures:
+            return CollectionBatch(recent, status="partial", error=failures[0])
+        return recent
 
-    def _search(self, query: str, *, start_time: datetime, end_time: datetime) -> dict:
+    def _search(self, query: str, *, start_time: datetime) -> dict:
         # Keep the query human-entered and avoid retweet duplication.
         expression = query if "-is:retweet" in query else f"{query} -is:retweet"
         params = (
             f"query={quote_plus(expression[:512])}"
             f"&max_results={self.max_results}"
             f"&start_time={quote_plus(start_time.replace(microsecond=0).isoformat().replace('+00:00', 'Z'))}"
-            f"&end_time={quote_plus(end_time.replace(microsecond=0).isoformat().replace('+00:00', 'Z'))}"
             "&tweet.fields=created_at,public_metrics,author_id,attachments,entities,lang"
             "&expansions=author_id,attachments.media_keys"
             "&user.fields=id,name,username,public_metrics,profile_image_url,verified"
@@ -117,6 +120,8 @@ class XApiCreatorProvider(CreatorProvider):
             raise FetchError(str(exc)) from exc
         if not isinstance(result, dict):
             raise FetchError("X API 返回格式异常。")
+        if not isinstance(result.get("data"), list) and (result.get("meta") or {}).get("result_count") != 0:
+            raise FetchError("X API 未返回搜索结果，请检查 Bearer Token 的搜索权限和额度。")
         return result
 
     @staticmethod

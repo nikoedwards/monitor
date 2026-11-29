@@ -10,7 +10,9 @@ const LABELS: Record<string, string> = {
 
 const STATUS_LABELS: Record<string, string> = {
   ok: "正常",
+  empty: "窗口内无匹配内容",
   error: "失败",
+  partial: "采集受限",
   needs_credential: "需配置",
   skipped: "跳过",
 };
@@ -30,14 +32,17 @@ export function CreatorSourceStatus({ brandId }: { brandId?: string }) {
   return (
     <div className="flex flex-wrap items-center gap-2 text-[11px]" style={{ color: "var(--mute)" }}>
       {sources.filter((source: any) => LABELS[source.id]).map((source: any) => {
-        const status = source.last_status || source.status || "pending";
-        const tone = status === "ok" ? "var(--accent)" : status === "error" ? "var(--danger)" : "var(--warning)";
+        const status = source.status === "needs_credential" ? source.status : source.last_status || source.status;
+        const tone = status === "empty" ? "var(--mute)" : status === "ok" ? "var(--accent)" : status === "error" ? "var(--danger)" : "var(--warning)";
         const lastRun = source.last_collect_at ? fmtDateTime(source.last_collect_at) : "尚未采集";
         const nextRun = source.next_collect_at ? fmtDateTime(source.next_collect_at) : "待安排";
         const itemCount = Number(source.item_count || 0);
-        const resultLabel = status === "ok" && itemCount === 0 ? "0 条" : `${itemCount} 条`;
+        const resultLabel = `累计 ${itemCount} 条`;
+        const detail = status === "needs_credential" && source.id === "x_search"
+          ? "请在系统设置中配置具有近期帖子搜索权限的 X Bearer Token。"
+          : source.last_error;
         return (
-          <span key={source.id} title={source.last_error || `${LABELS[source.id]}：上次 ${lastRun}，下次 ${nextRun}，${resultLabel}`}>
+          <span key={source.id} title={detail || `${LABELS[source.id]}：上次 ${lastRun}，下次 ${nextRun}，${resultLabel}`}>
             <span className="font-medium" style={{ color: "var(--body)" }}>{PLATFORM_LABELS[source.id] || LABELS[source.id]}</span>{" "}
             <span style={{ color: tone }}>{STATUS_LABELS[status] || "待采集"}</span>
             {` · ${resultLabel} · ${lastRun}`}

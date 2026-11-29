@@ -18,13 +18,13 @@ const PLATFORMS = [
   {
     name: "Instagram",
     color: "#d946ef",
-    summary: "聚合器按关键词 / Hashtag 搜索公开内容",
+    summary: "按关键词发现账号，读取公开帖子",
     steps: [
-      "按品牌名、监控关键词、产品名和产品别名分别搜索，并同时查询紧凑 Hashtag 形式。",
-      "通过 Instagram 关键词聚合接口读取公开帖子、作者和互动指标，只保留公开内容。",
+      "用品牌名、监控关键词和产品名在 Ensemble Data 中查找相关账号。",
+      "从匹配的公开账号读取帖子，再按实际内容筛选品牌和产品。",
       "按帖子发布时间过滤当前任务窗口；未配置聚合器时仅保留有限的公开主页发现结果。",
     ],
-    note: "完整关键词 / Hashtag 监控需要配置 Ensemble Data Token；公开主页 fallback 不能代表全站结果。",
+    note: "账号搜索需要 Ensemble Data Token。无 Token 时使用已配置的主页、手动导入的候选账号和公开搜索。",
   },
   {
     name: "TikTok",

@@ -13,6 +13,7 @@ import sqlite3
 
 from ...util import clean_text, new_id, utc_now
 from ..collectors import brand_queries
+from ..base import CollectionBatch
 from . import pick_provider
 from .base import CreatorPost, brand_signals, detect_collaboration
 from .evidence import build_collection_evidence
@@ -178,11 +179,11 @@ def _collect_platform(conn: sqlite3.Connection, brand: dict, platform: str) -> l
             break
     if not queries:
         return []
-    posts = provider.collect(conn, brand, queries) or []
+    posts = provider.collect(conn, brand, queries)
     signals = brand_signals(brand)
     products = load_product_signals(conn, brand.get("id") or "")
     source_id = PLATFORM_SOURCE.get(platform, platform)
-    payloads: list[dict] = []
+    payloads = CollectionBatch(status=getattr(posts, "status", "ok"), error=getattr(posts, "error", ""))
     for post in posts:
         trusted_search_hit = _has_trusted_creator_search_hit(post.raw, brand, product_queries)
         collab = detect_collaboration(f"{post.title} {post.body}", brand, signals)
@@ -215,6 +216,8 @@ def _collect_platform(conn: sqlite3.Connection, brand: dict, platform: str) -> l
         # mention) are invisible to text detection. A future vision pass over the
         # thumbnail/video frames should upgrade collab_type from "none" here.
         payloads.append(_payload(brand, post, collab, source_id, product_matches=product_matches, signals=signals))
+    if platform != "youtube" and not payloads and payloads.status == "ok":
+        payloads.status = "empty"
     return payloads
 
 

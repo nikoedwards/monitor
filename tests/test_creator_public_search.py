@@ -116,15 +116,16 @@ class CreatorPublicSearchTests(unittest.TestCase):
                     }]
                 }
 
+        published = (datetime.now(timezone.utc) - timedelta(hours=2)).replace(microsecond=0)
         fetch_page.return_value = {
-            "json_ld": [{"@type": "VideoObject", "uploadDate": "2026-10-24T12:00:00Z", "description": "PLAUD review"}]
+            "json_ld": [{"@type": "VideoObject", "uploadDate": published.isoformat(), "description": "PLAUD review"}]
         }
         fake_module = types.SimpleNamespace(YoutubeDL=FakeYoutubeDL)
         brand = {"name": "PLAUD", "_collection_since": (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()}
         with unittest.mock.patch.dict(sys.modules, {"yt_dlp": fake_module}):
             posts = YouTubePublicProvider(max_results=1).collect(sqlite3.connect(":memory:"), brand, ["PLAUD"])
         self.assertEqual([post.external_id for post in posts], ["video-2"])
-        self.assertEqual(posts[0].occurred_at, "2026-10-24T12:00:00+00:00")
+        self.assertEqual(posts[0].occurred_at, published.isoformat())
 
     @patch("server.connectors.creators.youtube.fetch_page", return_value={"json_ld": [{"@type": "VideoObject", "uploadDate": "2026-10-24T12:00:00Z"}]})
     def test_flat_search_uses_official_thumbnail_fallback(self, _fetch_page):

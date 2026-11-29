@@ -1,35 +1,17 @@
-"""Third-party creator provider seam for Instagram / TikTok / X.
-
-These platforms expose no free, commercial keyword-search API, so real data
-requires a paid aggregator (e.g. Ensemble Data, which offers unit-priced
-``Search Keyword`` endpoints across IG/TikTok/X). This provider is the
-keyword-search seam: it activates when an ``ensembledata_token`` is configured.
-Without that token, Instagram/TikTok use the limited public-profile fallback
-and X remains credential-gated by its official API connector.
-
-The endpoint paths/field names below follow Ensemble Data's documented shape but
-MUST be verified against the live API before relying on them in production; all
-parsing is defensive so a schema mismatch degrades to an empty result rather than
-crashing the collection run.
-"""
+"""Ensemble Data search for TikTok videos and Instagram public account posts."""
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
-from urllib.parse import quote_plus
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote_plus, urlencode
 
 from ...fetchers import FetchError, fetch_json
-from ...util import clean_text, utc_now
-from .base import CreatorPost, CreatorProvider
+from ...util import clean_text
+from ..base import CollectionBatch
+from ..public_social import instagram_posts_from_user
+from .base import CreatorPost, CreatorProvider, collection_since, recent_creator_posts
 
 _BASE = "https://ensembledata.com/apis"
-
-# platform -> (keyword-search endpoint, result list key)
-_ENDPOINTS = {
-    "instagram": ("/instagram/keyword/search", "data"),
-    "tiktok": ("/tt/keyword/search", "data"),
-    "x": ("/twitter/keyword/search", "data"),
-}
 
 
 def _to_int(value) -> int | None:
@@ -60,40 +42,26 @@ def _url(value) -> str:
 
 def _occurred(value) -> str:
     if value in (None, ""):
-        return utc_now()
+        return ""
     if isinstance(value, (int, float)):
         try:
             return datetime.fromtimestamp(float(value), timezone.utc).replace(microsecond=0).isoformat()
         except (TypeError, ValueError, OSError, OverflowError):
-            return utc_now()
+            return ""
     text = str(value).strip()
     if text.isdigit():
         try:
             return datetime.fromtimestamp(float(text), timezone.utc).replace(microsecond=0).isoformat()
         except (TypeError, ValueError, OSError, OverflowError):
-            return utc_now()
-    return text or utc_now()
+            return ""
+    return text
 
 
-def _items(data: dict | list, list_key: str) -> list[dict]:
-    """Accept the common list wrappers used by aggregator API versions."""
-    if isinstance(data, list):
-        return [item for item in data if isinstance(item, dict)]
-    if not isinstance(data, dict):
-        return []
-    direct = data.get(list_key)
-    if isinstance(direct, list):
-        return [item for item in direct if isinstance(item, dict)]
-    if isinstance(direct, dict):
-        for key in ("items", "results", "posts", "data"):
-            nested = direct.get(key)
-            if isinstance(nested, list):
-                return [item for item in nested if isinstance(item, dict)]
-    for key in ("items", "results", "posts", "medias", "tweets"):
-        nested = data.get(key)
-        if isinstance(nested, list):
-            return [item for item in nested if isinstance(item, dict)]
-    return []
+def _rows(data: dict, key: str) -> list:
+    value = data.get(key)
+    if not isinstance(value, list):
+        raise FetchError(f"聚合器响应缺少 {key} 列表。")
+    return value
 
 
 def _thumbnail(item: dict, _depth: int = 0) -> str:
@@ -181,42 +149,95 @@ class ThirdPartyCreatorProvider(CreatorProvider):
         self.max_results = max(1, min(max_results, 50))
 
     def collect(self, conn: sqlite3.Connection, brand: dict, queries: list[str]) -> list[CreatorPost]:
-        endpoint = _ENDPOINTS.get(self.platform)
-        if not self.token or not endpoint:
-            return []
-        path, list_key = endpoint
         posts: dict[str, CreatorPost] = {}
         failures: list[str] = []
-        successful_queries = 0
+        seen_users: set[str] = set()
+        if self.platform == "instagram":
+            # The Instagram search API discovers accounts, places and tags.
+            # Searching a second time for the compact tag rarely adds an account.
+            queries = list(dict.fromkeys(q.lstrip("#") for q in queries))
+        lookback = datetime.now(timezone.utc) - collection_since(brand)
+        # Schedulers round the cutoff to seconds. Don't expand a normal daily
+        # or weekly search because a few seconds passed before the request.
+        period = next((days for days in (1, 7, 30) if lookback <= timedelta(days=days, seconds=5)), 90)
         for query in queries:
-            url = (
-                f"{_BASE}{path}?token={quote_plus(self.token)}"
-                f"&keyword={quote_plus(query)}&period=180"
-            )
             try:
-                data = fetch_json(url, timeout=20)
-                successful_queries += 1
-            except FetchError as exc:
-                failures.append(str(exc)[:240])
+                if self.platform == "instagram":
+                    found = self._instagram_posts(query, seen_users)
+                else:
+                    found = self._tiktok_posts(query, period)
+            except (FetchError, ValueError) as exc:
+                failures.append(str(exc).replace(quote_plus(self.token), "***").replace(self.token, "***")[:240])
                 continue
-            items = _items(data, list_key)
-            for item in items[: self.max_results]:
-                post = self._normalize(item, query)
-                if post:
-                    existing = posts.get(post.external_id)
-                    if existing is None:
-                        posts[post.external_id] = post
-                    else:
-                        matched = existing.raw.setdefault("matched_queries", [])
-                        if query not in matched:
-                            matched.append(query)
-        if successful_queries == 0 and failures:
+            for post in recent_creator_posts(found, brand):
+                existing = posts.setdefault(post.external_id, post)
+                matched = existing.raw.setdefault("matched_queries", [])
+                if query not in matched:
+                    matched.append(query)
+            if getattr(found, "error", ""):
+                failures.append(found.error)
+        if failures and not posts and len(failures) == len(queries):
             raise FetchError(f"{self.platform} 聚合器关键词搜索失败：{failures[0]}")
+        if failures:
+            return CollectionBatch(posts.values(), status="partial", error=failures[0])
         return list(posts.values())
+
+    def _request(self, path: str, **params) -> dict:
+        query = urlencode({**params, "token": self.token})
+        result = fetch_json(f"{_BASE}{path}?{query}", timeout=20)
+        if not isinstance(result, dict) or not isinstance(result.get("data"), dict):
+            raise FetchError("聚合器未返回有效数据，请检查 Token、额度及接口状态。")
+        return result["data"]
+
+    def _tiktok_posts(self, query: str, period: int) -> list[CreatorPost]:
+        data = self._request("/tt/keyword/search", name=query, period=period)
+        posts = []
+        invalid = 0
+        for row in _rows(data, "data")[:self.max_results]:
+            if isinstance(row, dict) and row.get("type", 1) != 1 and not row.get("aweme_info"):
+                continue  # A user or topic suggestion.
+            item = row.get("aweme_info", row) if isinstance(row, dict) else None
+            post = self._normalize(item, query)
+            if post and post.occurred_at:
+                posts.append(post)
+            else:
+                invalid += 1
+        if invalid:
+            return CollectionBatch(posts, status="partial", error=f"{invalid} 条 TikTok 视频缺少内容 ID 或发布时间。")
+        return posts
+
+    def _instagram_posts(self, query: str, seen_users: set[str]) -> list[CreatorPost]:
+        data = self._request("/instagram/search", text=query)
+        for row in _rows(data, "users"):
+            user = row.get("user") if isinstance(row, dict) else None
+            if not isinstance(user, dict) or not user.get("pk") or not user.get("username"):
+                raise FetchError("Instagram 搜索结果缺少账号信息。")
+            uid = str(user["pk"])
+            if user.get("is_private") or uid in seen_users:
+                continue
+            # Read one page from the highest ranked public account per query.
+            feed = self._request("/instagram/user/posts", user_id=uid, depth=1, chunk_size=min(self.max_results, 10))
+            edges = _rows(feed, "posts")
+            profile = {**user, "edge_owner_to_timeline_media": {"edges": edges}}
+            posts = instagram_posts_from_user(profile, f"https://www.instagram.com/{user['username']}/", limit=self.max_results)
+            if edges and not posts:
+                raise FetchError("Instagram 返回了帖子，但无法解析。")
+            seen_users.add(uid)
+            for post in posts:
+                post.raw.update(provider=self.name, collection_method="instagram_account_search", query=query)
+            return posts
+        return []
 
     def _normalize(self, item: dict, query: str) -> CreatorPost | None:
         if not isinstance(item, dict):
             return None
+        if self.platform == "tiktok":
+            creator = item.get("author") or {}
+            stats = item.get("statistics") or {}
+            cover = ((item.get("video") or {}).get("cover") or {}).get("url_list") or []
+            item = {**stats, **item, "username": creator.get("unique_id") or item.get("username"),
+                    "nickname": creator.get("nickname") or item.get("nickname"),
+                    "thumbnail_url": cover[0] if cover else item.get("thumbnail_url")}
         external_id = str(_first(item, "id", "aweme_id", "pk", "tweet_id", "shortcode") or "").strip()
         if not external_id:
             return None

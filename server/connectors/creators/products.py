@@ -177,6 +177,8 @@ def match_record_to_products(record: dict, products: list[dict]) -> list[dict]:
             raw = json.loads(raw or "{}")
         except (TypeError, ValueError):
             raw = {}
+    official_brand = _normal(raw.get("official_account_brand")) if isinstance(raw, dict) else ""
+    caption = _normal(f"{record.get('title') or ''} {record.get('body') or ''}")
     if isinstance(raw, dict):
         # Search queries are discovery metadata, not proof that the returned
         # content actually mentions a product. Keep provider-derived content
@@ -184,22 +186,31 @@ def match_record_to_products(record: dict, products: list[dict]) -> list[dict]:
         raw = {
             key: value
             for key, value in raw.items()
-            if key not in {"query", "matched_queries", "search_query", "keywords"}
+            if key not in {"query", "matched_queries", "search_query", "discovery_query", "keywords", "official_account_brand"}
         }
     if raw:
         text = f"{text} {_normal(json.dumps(raw, ensure_ascii=False))}"
 
     matches: list[dict] = []
     for product in products:
+        signals = product.get("signals", [])
+        # Official captions commonly omit the brand in a model name ("NotePin S").
+        # Only accept a multiword model here so generic single words like "One"
+        # don't turn ordinary captions into product mentions.
+        name = _normal(product["name"])
+        if official_brand and name.startswith(official_brand + " "):
+            model = name[len(official_brand) + 1:]
+            if len(model.split()) >= 2 and _contains_signal(caption, model):
+                signals = [*signals, {"value": model, "kind": "alias", "confidence": 0.90}]
         evidence = [
             {"signal": signal["value"], "kind": signal["kind"]}
-            for signal in product.get("signals", [])
+            for signal in signals
             if _contains_signal(text, signal["value"])
         ]
         if not evidence:
             continue
         strongest = max(
-            (signal for signal in product["signals"] if any(item["signal"] == signal["value"] for item in evidence)),
+            (signal for signal in signals if any(item["signal"] == signal["value"] for item in evidence)),
             key=lambda signal: signal["confidence"],
         )
         matches.append({
