@@ -28,6 +28,21 @@ class SourceStatusTests(unittest.TestCase):
     def tearDown(self):
         self.conn.close()
 
+    def test_meta_recovery_deadline_matches_status_and_resets_on_success(self):
+        now = datetime.now(timezone.utc)
+        for status, error, hours in [
+            ("error", "Browser collector deferred: available memory 303 MiB < 384 MiB", 1),
+            ("partial", "deferred; Meta first-page recovery only", 1),
+            ("ok", "", 24),
+        ]:
+            self.conn.execute("INSERT OR REPLACE INTO source_brand_runs VALUES ('meta_ads','brand-1',?,?,?,0)",
+                              (now.isoformat(), status, error))
+            deadline = now + timedelta(hours=hours)
+            self.assertFalse(_collector_is_due(self.conn, "meta_ads", "brand-1", "daily", deadline - timedelta(seconds=1)))
+            self.assertTrue(_collector_is_due(self.conn, "meta_ads", "brand-1", "daily", deadline))
+            sources = monitoring_status(brand_id="brand-1", conn=self.conn)["sources"]
+            self.assertEqual(next(s["next_collect_at"] for s in sources if s["id"] == "meta_ads"), deadline.isoformat())
+
     def reddit_link(self):
         self.conn.execute("""INSERT INTO links
             (id, brand_id, dimension, channel, platform, url, status, last_status, config_json, created_at, updated_at)

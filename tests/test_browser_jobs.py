@@ -149,6 +149,28 @@ class MetaBrowserBudgetTests(unittest.TestCase):
                 collectors._collect_meta_public_ads_in_process({"name": "Example"}, constrained=True, timeout=60)
         browser.close.assert_called_once()
 
+    def test_low_memory_first_page_only_keeps_scoped_ads(self):
+        from server.connectors import collectors
+        brand = {"id": "brand", "_meta_page_ids": ["123"]}
+        ads = [{"ad_archive_id": str(i), "page_id": page_id, "snapshot": {}}
+               for i, page_id in enumerate(["123", "456"], 1)]
+        html = '<script type="application/json">' + json.dumps(ads + ads) + '</script>'
+        with patch.object(jobs, "available_memory_mb", return_value=303), patch.object(
+            collectors, "fetch_text", return_value=html
+        ) as fetch, patch.object(jobs.subprocess, "Popen") as launch:
+            batch = collectors._collect_meta_public_ads(brand)
+        self.addCleanup(jobs._COOLDOWN.clear)
+        launch.assert_not_called()
+        self.assertIn("view_all_page_id=123", fetch.call_args.args[0])
+        self.assertEqual([record["external_id"] for record in batch], ["brand:1"])
+        self.assertEqual(batch.status, "partial")
+
+    def test_first_page_without_ads_cannot_be_reported_as_success(self):
+        from server.connectors import collectors
+        with patch.object(collectors, "fetch_text", return_value="<html></html>"):
+            with self.assertRaisesRegex(FetchError, "no recognizable ads"):
+                collectors._meta_first_pages({"_meta_page_ids": ["123"]}, "deferred")
+
     def test_brand_filter_retains_partial_status(self):
         from server.connectors import collectors
         result = {"records": [{"author": "Example", "id": "1"}], "partial": True, "reason": "budget"}

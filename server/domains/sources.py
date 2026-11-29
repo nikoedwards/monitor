@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from ..browser_jobs import meta_retry_interval
 from ..config import CREDENTIALS, SCHEDULER_ENABLED, SCHEDULER_SECONDS
 from ..connectors.base import run_collector
 from ..connectors.registry import REGISTRY, get_spec
@@ -114,6 +115,9 @@ def monitoring_status(
         if parsed and (last_run is None or parsed > last_run):
             last_run = parsed
         due_at = _next_collect_at(last_collect_at, spec.cadence, now)
+        if spec.id == "meta_ads" and parsed:
+            latest = run if brand_id else row
+            due_at = parsed + meta_retry_interval(latest.get("last_status"), latest.get("last_error"), due_at - parsed)
         if spec.id == "reddit_search" and brand_id:
             due_at = next_reddit_collection(conn, brand_id, due_at, now)
         social = social_account_status(conn, brand_id) if spec.id == "social_accounts" else None
