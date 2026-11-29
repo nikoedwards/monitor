@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useBrands, useSaveSettings, useSettings, useTheme } from "../lib/hooks";
+import { BrandIcon } from "./BrandIcon";
 import { Badge, Button, Field, Input, Modal, Textarea } from "./ui";
 
 const NAV = [
@@ -43,9 +44,7 @@ function BrandSwitcher({ brandId }: { brandId?: string }) {
         className="inline-flex items-center gap-2 h-9 px-3 rounded-md cursor-pointer"
         style={{ background: "var(--bg-soft)", border: "1px solid var(--hairline-strong)" }}
       >
-        <span className="h-5 w-5 rounded grid place-items-center text-[11px] font-bold" style={{ background: "var(--ink)", color: "var(--bg)" }}>
-          {(current?.name || "?").slice(0, 1).toUpperCase()}
-        </span>
+        <BrandIcon brand={current} />
         <span className="max-w-28 truncate text-[14px] font-medium sm:max-w-none" style={{ color: "var(--ink)" }}>{current?.name || "选择品牌"}</span>
         {current?.is_competitor && <span className="hidden sm:inline"><Badge tone="warning">竞品</Badge></span>}
         <ChevronDown size={14} style={{ color: "var(--mute)" }} />
@@ -64,7 +63,10 @@ function BrandSwitcher({ brandId }: { brandId?: string }) {
                 className="w-full flex items-center justify-between px-3 py-2 text-[14px] cursor-pointer hover:opacity-80"
                 style={{ color: b.id === brandId ? "var(--ink)" : "var(--body)", background: b.id === brandId ? "var(--bg-soft-2)" : "transparent" }}
               >
-                <span className="truncate">{b.name}</span>
+                <span className="flex min-w-0 items-center gap-2">
+                  <BrandIcon brand={b} />
+                  <span className="truncate">{b.name}</span>
+                </span>
                 {b.is_competitor ? <Badge tone="warning">竞品</Badge> : b.is_primary ? <Badge tone="positive">自家</Badge> : null}
               </button>
             ))}
