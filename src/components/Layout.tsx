@@ -226,11 +226,9 @@ export function Topbar({ brandId }: { brandId?: string }) {
       style={{ background: "var(--bg)", borderBottom: "1px solid var(--hairline)" }}
     >
       <div className="flex items-center gap-3">
-        <NavLink to="/" aria-label="Monitor Hub" className="flex items-center gap-2 pr-2 cursor-pointer">
-          <div className="h-6 w-6 rounded-md grid place-items-center" style={{ background: "var(--ink)" }}>
-            <span style={{ color: "var(--bg)" }} className="text-[13px] font-bold">M</span>
-          </div>
-          <span className="hidden sm:inline text-[14px] font-semibold tracking-tight" style={{ color: "var(--ink)" }}>Monitor Hub</span>
+        <NavLink to="/" aria-label="顺藤 · Monitor Hub 首页" className="flex shrink-0 items-center cursor-pointer">
+          <img src={new URL("../assets/shunteng-logo.png", import.meta.url).href} alt="顺藤"
+            className="h-9 w-auto sm:h-10" style={{ filter: theme === "dark" ? "invert(1)" : undefined }} />
         </NavLink>
         <BrandSwitcher brandId={brandId} />
       </div>
