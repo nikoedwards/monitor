@@ -12,6 +12,12 @@ from . import mcp_keys
 COOKIE_NAME = "monitor_access"
 ACCESS_PATH = "/_access"
 SESSION_SECONDS = 30 * 24 * 60 * 60
+SITE_TITLE = "VineClue | Follow the Trail"
+SITE_DESCRIPTION = (
+    "Start with one clue. Connect signals from websites, social media, and customer feedback "
+    "to see what's changing for brands and their competitors."
+)
+SITE_URL = "https://vineclue.com/"
 
 
 def access_page(error="", *, return_to_mcp=False):
@@ -22,7 +28,18 @@ def access_page(error="", *, return_to_mcp=False):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>受邀访问</title>
+  <title>{SITE_TITLE}</title>
+  <meta name="description" content="{SITE_DESCRIPTION}">
+  <link rel="canonical" href="{SITE_URL}">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="VineClue">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:url" content="{SITE_URL}">
+  <meta property="og:title" content="{SITE_TITLE}">
+  <meta property="og:description" content="{SITE_DESCRIPTION}">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="{SITE_TITLE}">
+  <meta name="twitter:description" content="{SITE_DESCRIPTION}">
   <style>
     * {{ box-sizing: border-box; }}
     body {{ margin: 0; min-height: 100vh; display: grid; place-items: center;
