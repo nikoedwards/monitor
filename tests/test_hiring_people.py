@@ -58,6 +58,9 @@ class _FakeCompanyPeopleProvider(_FakePeopleProvider):
 
 class HiringPeopleTests(unittest.TestCase):
     def setUp(self):
+        fallback = patch("server.connectors.hiring.runner.public_capture", return_value=(None, []))
+        self.public_capture = fallback.start()
+        self.addCleanup(fallback.stop)
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)

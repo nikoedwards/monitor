@@ -1,0 +1,75 @@
+name: Verify production people collection
+on:
+  workflow_dispatch:
+    inputs:
+      brand_id:
+        description: Brand UUID with a single monitored person
+        required: true
+      person_id:
+        description: Monitored person UUID
+        required: true
+
+permissions: {}
+concurrency:
+  group: verify-production-people
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Collect twice through the production API
+        env:
+          BRAND_ID: ${{ inputs.brand_id }}
+          PERSON_ID: ${{ inputs.person_id }}
+          ACCESS_CODE: ${{ secrets.MONITOR_ACCESS_CODE }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time, uuid
+          from urllib.error import HTTPError, URLError
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+
+          opener = build_opener(NoRedirect())
+          brand = str(uuid.UUID(os.environ["BRAND_ID"]))
+          person = str(uuid.UUID(os.environ["PERSON_ID"]))
+          def api(path, method="GET"):
+              request = Request("https://47.79.224.196/api/hiring/" + path, method=method)
+              request.add_header("Accept", "application/json")
+              request.add_unredirected_header("Authorization", "Bearer " + os.environ["ACCESS_CODE"])
+              with opener.open(request, timeout=230) as response:
+                  return json.load(response)
+
+          monitored = api("employees?brand_id=" + brand + "&monitor=true")["employees"]
+          assert [p["id"] for p in monitored if p["status"] == "active"] == [person], "Unexpected monitored scope"
+          previous = set()
+          for attempt in (1, 2):
+              before = api("employees/" + person + "/history")["profile"]["last_attempt_at"]
+              try:
+                  api("employees/sync?brand_id=" + brand, "POST")
+              except (HTTPError, URLError, TimeoutError) as exc:
+                  if isinstance(exc, HTTPError) and exc.code not in (502, 504):
+                      raise
+                  # A gateway timeout can precede the collector's commit.
+              for _ in range(48):
+                  history = api("employees/" + person + "/history")
+                  profile = history["profile"]
+                  if profile["last_attempt_at"] != before:
+                      break
+                  time.sleep(5)
+              assert profile["last_attempt_at"] != before, "No new collection attempt"
+              print("Attempt", attempt, profile["last_status"], profile.get("last_error") or "", flush=True)
+              assert all(profile.get(k) for k in ("name", "company", "title", "last_profile_success_at"))
+              assert profile["latest_snapshot"].get("source_url"), "Missing identity evidence"
+              rows = api("activities?brand_id=" + brand + "&profile_id=" + person + "&activity_type=post&limit=500")["activities"]
+              ids = {r["external_id"] for r in rows}
+              assert ids and len(ids) == len(rows) == profile["activity_count"]
+              assert all(r["profile_id"] == person and r["url"].startswith("https://www.linkedin.com/") for r in rows)
+              assert previous <= ids
+              previous = ids
+              print("Verified distinct public posts:", len(ids), flush=True)
+              time.sleep(2)
+          PY

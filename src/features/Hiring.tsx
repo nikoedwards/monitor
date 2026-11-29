@@ -544,6 +544,7 @@ function PeopleTab({ brandId, onConfigureSources }: { brandId: string; onConfigu
                     </td>
                     <td className="py-2 px-2 max-w-[300px]">
                       <div className="truncate">{e.title || e.headline || "—"}</div>
+                      {e.latest_snapshot?.source_url && <a href={e.latest_snapshot.source_url} target="_blank" rel="noreferrer" className="text-[11px]" style={{ color: "var(--accent)" }}>身份来源</a>}
                       {e.company && <div className="text-[12px]">{e.company}</div>}
                       {e.notes && <div className="text-[11px] truncate mt-0.5" style={{ color: "var(--mute)" }}>{e.notes}</div>}
                     </td>

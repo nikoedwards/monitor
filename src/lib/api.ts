@@ -518,6 +518,7 @@ export interface LinkedInEmployeeImportResult {
 }
 
 export interface LinkedInProfileSnapshot {
+  source_url?: string;
   company?: string;
   id: string;
   profile_id: string;

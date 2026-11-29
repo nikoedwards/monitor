@@ -175,7 +175,14 @@ def profile_to_dict(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
 
 def profile_snapshot_to_dict(row: sqlite3.Row) -> dict:
     item = dict(row)
-    item.pop("raw_json", None)
+    try:
+        evidence = json.loads(item.pop("raw_json", None) or "{}") or {}
+    except (ValueError, TypeError):
+        evidence = {}
+    if isinstance(evidence, dict):
+        source = evidence.get("source_url") or evidence.get("final_url") or ""
+        if isinstance(source, str) and source.startswith("https://"):
+            item["source_url"] = source
     item["changes"] = json.loads(item.pop("changes_json", None) or "[]")
     return item
 

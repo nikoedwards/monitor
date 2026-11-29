@@ -16,7 +16,8 @@ from urllib.parse import urlparse
 
 from ...util import canonical_url, clean_text, new_id, today, utc_now
 from . import pick_people_provider, pick_provider
-from .linkedin import PeopleAccessBlocked
+from .linkedin import LinkedInPeopleProvider, PeopleAccessBlocked
+from .public_people import public_capture
 from .people_evidence import page_chrome, post_source
 from .base import JobRef, JobSnapshot, ProfileRef, ProfileSnapshot
 from .boss import _LOGIN_MARKERS as _BOSS_LOGIN_MARKERS
@@ -746,7 +747,7 @@ def _record_profile_snapshot(conn: sqlite3.Connection, profile: dict, snap: Prof
                 """,
                 (
                     new_id(), profile["id"], profile["brand_id"], external_id, text,
-                    profile.get("profile_url") or "", now,
+                    snap.raw.get("source_url") or profile.get("profile_url") or "", now,
                     json.dumps({"changes": changes}, ensure_ascii=False), now,
                 ),
             )
@@ -870,6 +871,28 @@ def collect_new_focus_person(brand_id: str, profile_id: str) -> None:
         _collect_monitored_people(conn, brand_id, {"errors": 0, "error_messages": []}, profile_id)
 
 
+def _known_people_links(conn, profile_id):
+    rows = conn.execute(
+        "SELECT url, raw_json FROM visible_linkedin_activities WHERE profile_id = ? "
+        "AND activity_type = 'post' ORDER BY created_at DESC LIMIT 100", (profile_id,)
+    ).fetchall()
+    latest = conn.execute("SELECT raw_json FROM linkedin_profile_snapshots WHERE profile_id = ? "
+                          "ORDER BY created_at DESC LIMIT 1", (profile_id,)).fetchone()
+    known = {}
+    for row in [*rows, *([latest] if latest else [])]:
+        try:
+            raw = json.loads(row["raw_json"] or "{}")
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        if raw.get("profile_index") and raw.get("profile_url"):
+            known[raw["profile_index"]] = raw["profile_url"]
+        elif raw.get("post_index") and "url" in row.keys():
+            known[raw["post_index"]] = row["url"]
+    return known
+
+
 def _collect_monitored_people(conn: sqlite3.Connection, brand_id: str, discovery: dict,
                               profile_id: str | None = None) -> dict:
     summary = {**discovery, "profile_changes": 0, "activities": 0}
@@ -897,6 +920,17 @@ def _collect_monitored_people(conn: sqlite3.Connection, brand_id: str, discovery
                 snapshot = ProfileSnapshot(status="blocked", error=str(exc))
             except Exception as exc:
                 snapshot = ProfileSnapshot(status="error", error=str(exc)[:300])
+
+            if isinstance(provider, LinkedInPeopleProvider) and (
+                snapshot.status in ("blocked", "error") or not activities or not snapshot.company or not snapshot.title
+            ):
+                brand = conn.execute("SELECT name, official_website FROM brands WHERE id = ?", (brand_id,)).fetchone()
+                recovered, posts = public_capture(profile, dict(brand) if brand else {}, identity,
+                                                  known=_known_people_links(conn, profile["id"]),
+                                                  need_posts=not activities)
+                if recovered:
+                    snapshot = recovered
+                    activities.extend(posts)
 
             # Network requests finish before taking a write lock. Roll back the
             # whole person's attempt if either the snapshot or post write fails.
