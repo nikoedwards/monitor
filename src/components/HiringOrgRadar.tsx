@@ -1,11 +1,12 @@
-import { useState } from "react";
-import { BriefcaseBusiness, Building2, ChevronRight, Layers3, MapPin, Users } from "lucide-react";
+import { lazy, Suspense, useState } from "react";
+import { BriefcaseBusiness, Building2, ChartPie, ChevronRight, Globe2, Layers3, List, MapPin, Users } from "lucide-react";
 import { Badge, Button, Card, EmptyState, Modal, Spinner } from "./ui";
 import { HiringStrategicSignals } from "./HiringStrategicSignals";
 import { useHiringOrgEstimate, useHiringOrgRadar, useSettings } from "../lib/hooks";
 import { CurrentFinding } from "./CurrentFinding";
 import { fmtDateTime, fmtNum } from "../lib/format";
-import { roughHeadcount } from "../lib/hiringHeadcount";
+import { formatHeadcount as headcount, roughHeadcount } from "../lib/hiringHeadcount";
+import { HeadcountPie } from "./OrgDistributionChart";
 import type { HiringOrgEstimateGroup, HiringOrgRadarGroup } from "../lib/api";
 
 const VIEWS = [
@@ -15,6 +16,13 @@ const VIEWS = [
 ] as const;
 
 type View = typeof VIEWS[number]["key"];
+const OfficeWorldMap = lazy(() => import("./OfficeWorldMap"));
+const FORMATS = [
+  { key: "list", label: "列表", icon: List },
+  { key: "pie", label: "饼图", icon: ChartPie },
+  { key: "map", label: "地图", icon: Globe2 },
+] as const;
+type Format = typeof FORMATS[number]["key"];
 type DistributionRow = {
   name: string;
   observed: HiringOrgRadarGroup;
@@ -23,11 +31,6 @@ type DistributionRow = {
 
 const CONFIDENCE: Record<string, string> = { high: "较高", medium: "中等", low: "较低" };
 const TRACKED_GROUPS = 6;
-
-function headcount(range?: { low: number; high: number } | null) {
-  if (!range) return "证据不足";
-  return (range.low === range.high ? fmtNum(range.low) : fmtNum(range.low) + "–" + fmtNum(range.high)) + " 人";
-}
 
 function confidenceBadge(value: string) {
   return <Badge tone={value === "high" ? "positive" : value === "medium" ? "warning" : "neutral"}>{CONFIDENCE[value] || "较低"}置信度</Badge>;
@@ -38,6 +41,8 @@ export function HiringOrgRadar({ brandId }: { brandId: string }) {
   const estimation = useHiringOrgEstimate(brandId);
   const settings = useSettings();
   const [view, setView] = useState<View>("locations");
+  const [formats, setFormats] = useState<Record<View, Format>>({ locations: "list", departments: "list", role_families: "list" });
+  const format = formats[view];
   const [selection, setSelection] = useState("");
   const [showAll, setShowAll] = useState(false);
   const [methodOpen, setMethodOpen] = useState(false);
@@ -67,7 +72,7 @@ export function HiringOrgRadar({ brandId }: { brandId: string }) {
     if (view === "departments") groups = data.departments.map((row) => distribution(row.department || "未分类", row, estimate?.departments.find((item) => item.department === row.department)));
     if (view === "role_families") groups = data.role_families.map((row) => distribution(row.role_family, row, estimate?.role_families.find((item) => item.role_family === row.role_family)));
   }
-  const visibleGroups = showAll ? groups : groups.slice(0, TRACKED_GROUPS);
+  const visibleGroups = format !== "list" || showAll ? groups : groups.slice(0, TRACKED_GROUPS);
   const selected = visibleGroups.find((row) => row.name === selection) ?? visibleGroups[0];
   const city = view === "locations" ? data?.locations.find((item) => item.city === selected?.name) : undefined;
   const cityEstimate = city && estimate?.locations.find((item) => item.city === city.city);
@@ -133,38 +138,55 @@ export function HiringOrgRadar({ brandId }: { brandId: string }) {
 
           {hasEvidence ? (
             <div className="mt-5">
-              <div className="flex flex-wrap gap-2 mb-3" aria-label="组织分布维度" role="group">
-                {VIEWS.map(({ key, label, icon: Icon }) => (
-                  <Button key={key} size="sm" aria-pressed={view === key} variant={view === key ? "primary" : "secondary"}
-                    onClick={() => { setView(key); setSelection(""); setShowAll(false); }}>
-                    <Icon size={14} />{label}
-                  </Button>
-                ))}
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 lg:w-[calc(50%-0.375rem)]">
+                <div className="flex flex-wrap gap-2" aria-label="组织分布维度" role="group">
+                  {VIEWS.map(({ key, label, icon: Icon }) => (
+                    <Button key={key} size="sm" aria-pressed={view === key} variant={view === key ? "primary" : "secondary"}
+                      onClick={() => { setView(key); setSelection(""); setShowAll(false); }}>
+                      <Icon size={14} />{label}
+                    </Button>
+                  ))}
+                </div>
+                <div role="group" aria-label="分布视图" className="ml-auto inline-flex rounded-md border bg-[var(--bg-soft)] p-0.5">
+                  {FORMATS.filter(item => view === "locations" || item.key !== "map").map(({ key, label, icon: Icon }) => (
+                    <button key={key} type="button" aria-pressed={format === key}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded px-2 py-1 text-xs hover:text-[var(--ink)]"
+                      style={{ background: format === key ? "var(--panel)" : undefined, color: format === key ? "var(--accent)" : "var(--body)", boxShadow: format === key ? "var(--shadow)" : undefined }}
+                      onClick={() => {
+                        if (key === "list" && groups.findIndex(row => row.name === selection) >= TRACKED_GROUPS) setShowAll(true);
+                        setFormats(current => ({ ...current, [view]: key }));
+                      }}><Icon size={14} />{label}</button>
+                  ))}
+                </div>
               </div>
               <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
                 <div className="rounded-xl border self-start overflow-hidden" style={{ borderColor: "var(--hairline)" }}>
-                  <div className="grid grid-cols-[minmax(0,1fr)_5.5rem_2rem] sm:grid-cols-[minmax(0,1fr)_7rem_3rem] gap-2 px-3 py-2.5 text-[12px]" style={{ color: "var(--mute)", background: "var(--bg-soft-2)" }}>
-                    <span>{VIEWS.find((item) => item.key === view)?.label}</span><span>估计人数</span><span className="text-right">在招</span>
-                  </div>
-                  {visibleGroups.map((row) => (
-                    <button key={row.name} type="button" aria-pressed={selected === row} onClick={() => setSelection(row.name)}
-                      className="grid w-full items-center grid-cols-[minmax(0,1fr)_5.5rem_2rem] sm:grid-cols-[minmax(0,1fr)_7rem_3rem] gap-2 px-3 py-3 border-t text-left text-[13px] cursor-pointer hover:bg-[var(--bg-soft-2)]"
-                      style={{ borderColor: "var(--hairline)", background: selected === row ? "color-mix(in srgb, var(--accent) 7%, var(--panel))" : undefined }}>
-                      <span className="flex items-center gap-1.5 min-w-0 font-medium" style={{ color: selected === row ? "var(--accent)" : "var(--ink)" }}>
-                        <span className="wrap-anywhere">{row.name}</span><ChevronRight size={13} className="shrink-0" />
-                      </span>
-                      <span className="tabular-nums" style={{ color: "var(--ink)" }}>{headcount(row.estimate)}
-                        {row.estimate.rough && <small className="block" style={{ color: "var(--mute)" }}>粗估</small>}
-                      </span>
-                      <span className="text-right tabular-nums" style={{ color: "var(--body)" }}>{fmtNum(row.observed.open_roles)}</span>
-                    </button>
-                  ))}
-                  {!visibleGroups.length && <p className="p-3 text-[13px]" style={{ color: "var(--mute)" }}>当前数据未覆盖这个维度。</p>}
-                  {groups.length > TRACKED_GROUPS && (
-                    <div className="px-2 py-1 border-t" style={{ borderColor: "var(--hairline)" }}>
-                      <Button size="sm" variant="ghost" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? "收起列表" : "展开 " + groups.length + " 项"}</Button>
+                  {format === "list" && <>
+                    <div className="grid grid-cols-[minmax(0,1fr)_5.5rem_2rem] sm:grid-cols-[minmax(0,1fr)_7rem_3rem] gap-2 px-3 py-2.5 text-[12px]" style={{ color: "var(--mute)", background: "var(--bg-soft-2)" }}>
+                      <span>{VIEWS.find((item) => item.key === view)?.label}</span><span>估计人数</span><span className="text-right">在招</span>
                     </div>
-                  )}
+                    {visibleGroups.map((row) => (
+                      <button key={row.name} type="button" aria-pressed={selected === row} onClick={() => setSelection(row.name)}
+                        className="grid w-full items-center grid-cols-[minmax(0,1fr)_5.5rem_2rem] sm:grid-cols-[minmax(0,1fr)_7rem_3rem] gap-2 px-3 py-3 border-t text-left text-[13px] cursor-pointer hover:bg-[var(--bg-soft-2)]"
+                        style={{ borderColor: "var(--hairline)", background: selected === row ? "color-mix(in srgb, var(--accent) 7%, var(--panel))" : undefined }}>
+                        <span className="flex items-center gap-1.5 min-w-0 font-medium" style={{ color: selected === row ? "var(--accent)" : "var(--ink)" }}>
+                          <span className="wrap-anywhere">{row.name}</span><ChevronRight size={13} className="shrink-0" />
+                        </span>
+                        <span className="tabular-nums" style={{ color: "var(--ink)" }}>{headcount(row.estimate)}
+                          {row.estimate.rough && <small className="block" style={{ color: "var(--mute)" }}>粗估</small>}
+                        </span>
+                        <span className="text-right tabular-nums" style={{ color: "var(--body)" }}>{fmtNum(row.observed.open_roles)}</span>
+                      </button>
+                    ))}
+                    {groups.length > TRACKED_GROUPS && (
+                      <div className="px-2 py-1 border-t" style={{ borderColor: "var(--hairline)" }}>
+                        <Button size="sm" variant="ghost" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? "收起列表" : "展开 " + groups.length + " 项"}</Button>
+                      </div>
+                    )}
+                  </>}
+                  {!groups.length ? <p className="p-3 text-[13px] text-[var(--mute)]">当前数据未覆盖这个维度。</p>
+                    : format === "pie" ? <HeadcountPie groups={groups} selection={selected.name} onSelect={setSelection} />
+                    : format === "map" && <Suspense fallback={<Spinner />}><OfficeWorldMap groups={groups} selection={selected.name} onSelect={setSelection} /></Suspense>}
                 </div>
                 {selected && (
                   <div className="min-w-0 rounded-xl border p-4" style={{ borderColor: "var(--hairline)", background: "var(--bg-soft)" }}>
