@@ -259,6 +259,7 @@ class SettingsIn(BaseModel):
     meta_access_token: Optional[str] = None
     boss_cookie: Optional[str] = None
     linkedin_cookie: Optional[str] = None
+    linkedin_access_token: Optional[str] = None
 
 
 class AiDraftIn(BaseModel):

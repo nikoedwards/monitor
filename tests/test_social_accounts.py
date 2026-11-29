@@ -2,6 +2,8 @@ import json
 import sqlite3
 import unittest
 from datetime import datetime, timezone
+from io import BytesIO
+from urllib.error import HTTPError
 from unittest.mock import patch
 
 from server.connectors.social import (
@@ -94,7 +96,7 @@ class SocialAccountCollectorTests(unittest.TestCase):
             );
             CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
             CREATE TABLE records (
-              id TEXT PRIMARY KEY, source_id TEXT, external_id TEXT, title TEXT,
+              id TEXT PRIMARY KEY, source_id TEXT, link_id TEXT, external_id TEXT, title TEXT,
               author TEXT, body TEXT, url TEXT, occurred_at TEXT,
               metrics_json TEXT, raw_json TEXT
             );
@@ -313,14 +315,86 @@ class SocialAccountCollectorTests(unittest.TestCase):
         self.assertEqual(json.loads(row["raw_json"])["metrics_collection_method"], "youtube_web_next")
 
     def test_unimplemented_platform_is_not_left_waiting(self):
-        self.add_link("linkedin", "https://www.linkedin.com/company/example/")
+        self.add_link("pinterest", "https://www.pinterest.com/example/")
 
         records = collect_social_accounts(self.conn, {"id": "brand-1", "_force_collect": True})
 
         self.assertEqual(records, [])
-        status = self.conn.execute("SELECT last_status, last_error FROM links WHERE id = 'link-linkedin'").fetchone()
+        status = self.conn.execute("SELECT last_status, last_error FROM links WHERE id = 'link-pinterest'").fetchone()
         self.assertEqual(status["last_status"], "unsupported")
         self.assertIn("尚未接入", status["last_error"])
+
+    def add_api_links(self):
+        self.add_link("x", "https://x.com/PLAUDAI?lang=en")
+        self.add_link("facebook", "https://www.facebook.com/plaudai")
+        self.add_link("linkedin", "https://www.linkedin.com/company/plaud-ai/posts/?feedView=all")
+
+    @patch("server.connectors.social_api.linkedin_public_posts", return_value=[])
+    @patch("server.connectors.social_api.indexed_public_posts", return_value=[])
+    @patch("server.connectors.social_api.creator_credential", return_value="")
+    def test_accounts_without_credentials_use_public_sources(self, credential, index, linkedin):
+        self.add_api_links()
+        batch = collect_social_accounts(self.conn, {"id": "brand-1"})
+        self.assertEqual(batch, [])
+        self.assertEqual(batch.status, "ok")
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM links WHERE last_status='empty'").fetchone()[0], 3)
+        self.assertEqual([c.args for c in index.call_args_list], [("x", "PLAUDAI", {}), ("facebook", "plaudai", {})])
+        linkedin.assert_called_once_with("plaud-ai", "")
+
+    @patch("server.connectors.social_api.fetch_json")
+    def test_authorized_accounts_save_expected_posts_and_repeat_without_duplicates(self, fetch):
+        self.add_api_links()
+        for key in ("x_bearer_token", "meta_access_token", "linkedin_access_token"):
+            self.conn.execute("INSERT INTO settings(key,value) VALUES (?, 'test-only')", (key,))
+        def response(url, *, headers, timeout):
+            self.assertEqual(headers["Authorization"], "Bearer test-only")
+            if "/by/username/PLAUDAI?" in url:
+                return {"data": {"id": "11", "username": "PLAUDAI", "name": "Plaud"}}
+            if "/11/tweets?" in url:
+                return {"data": [{"id": "101", "author_id": "11", "text": "Launch", "created_at": "2026-11-15T10:00:00Z"}]}
+            if "/plaudai?fields=" in url:
+                return {"id": "22", "name": "Plaud"}
+            if "/22/published_posts?" in url:
+                return {"data": [{"id": "22_202", "permalink_url": "https://www.facebook.com/plaudai/posts/202",
+                                  "created_time": "2026-11-15T10:00:00+0000", "message": "Launch"}]}
+            if "/organizations?" in url and "vanityName=plaud-ai" in url:
+                return {"elements": [{"id": 33, "vanityName": "plaud-ai", "localizedName": "Plaud"}]}
+            if "/posts?" in url and "author=urn%3Ali%3Aorganization%3A33" in url:
+                self.assertIn("LinkedIn-Version", headers)
+                return {"elements": [{"id": "urn:li:share:303", "author": "urn:li:organization:33", "commentary": "Launch",
+                                      "publishedAt": 1794736800000, "lifecycleState": "PUBLISHED", "visibility": "PUBLIC"}]}
+            self.fail(url)
+        fetch.side_effect = response
+        brand = {"id": "brand-1", "_force_collect": True}
+        batch = collect_social_accounts(self.conn, brand)
+        self.assertEqual(batch.status, "ok")
+        self.assertEqual({p["url"] for p in batch}, {"https://x.com/plaudai/status/101",
+                         "https://www.facebook.com/plaudai/posts/202", "https://www.linkedin.com/feed/update/urn:li:share:303/"})
+        for post in batch:
+            self.assertEqual(post["body"], "Launch")
+            self.assertEqual(post["occurred_at"], "2026-11-15T10:00:00+00:00")
+            self.conn.execute("INSERT INTO records(id,source_id,external_id) VALUES (?,?,?)",
+                              (post["link_id"], post["source_id"], post["external_id"]))
+        self.assertEqual(collect_social_accounts(self.conn, brand), [])
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM links WHERE last_status='empty'").fetchone()[0], 3)
+
+    @patch("server.connectors.social_api.creator_credential", return_value="test-only")
+    @patch("server.connectors.social_api.fetch_json")
+    def test_failed_graph_requests_do_not_report_no_posts(self, fetch, credential):
+        self.add_link("facebook", "https://www.facebook.com/profile.php?id=22")
+        for http, graph, expected in [(400, 190, "needs_credential"), (403, 200, "blocked"),
+                                      (429, 4, "blocked"), (500, 1, "error")]:
+            with self.subTest(http=http):
+                def reject(*args, **kwargs):
+                    body = BytesIO(json.dumps({"error": {"code": graph}}).encode())
+                    raise FetchError("request failed") from HTTPError(args[0], http, "error", {}, body)
+                fetch.side_effect = reject
+                self.assertFalse(collect_social_accounts(self.conn, {"id": "brand-1", "_force_collect": True}))
+                self.assertEqual(self.conn.execute("SELECT last_status FROM links").fetchone()[0], expected)
+        fetch.side_effect = None
+        fetch.return_value = {"unexpected": True}
+        self.assertFalse(collect_social_accounts(self.conn, {"id": "brand-1", "_force_collect": True}))
+        self.assertEqual(self.conn.execute("SELECT last_status FROM links").fetchone()[0], "error")
 
     @patch("server.connectors.social.cache_social_cover", return_value="/api/media/cache/cover-key")
     @patch("server.connectors.social.collect_instagram_public")

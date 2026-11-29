@@ -873,6 +873,7 @@ export interface LlmSettings {
   boss_configured?: boolean;
   boss_key_hint?: string;
   linkedin_configured?: boolean;
+  linkedin_posts_configured?: boolean;
   linkedin_key_hint?: string;
 }
 

@@ -499,6 +499,8 @@ function SocialRecordCard({ record }: { record: RecordItem }) {
           ) : title}
         </h3>
         {showBody && <p className="mt-2 line-clamp-3 text-[13px] leading-relaxed" style={{ color: "var(--body)" }}>{body}</p>}
+        {record.raw?.provider === "google_news_social" && <p className="mt-2 text-[12px]" style={{ color: "var(--mute)" }}>来源：Google 新闻公开索引 · 收录摘要</p>}
+        {record.raw?.provider === "linkedin_public_company" && <p className="mt-2 text-[12px]" style={{ color: "var(--mute)" }}>来源：LinkedIn 公司公开主页</p>}
         {record.metrics && <SocialMeta metrics={record.metrics} />}
         <CreatorEvidenceDetails record={record} />
         {record.topics.length > 0 && (
@@ -510,7 +512,7 @@ function SocialRecordCard({ record }: { record: RecordItem }) {
         )}
         <div className="mt-auto flex items-center justify-between gap-3 pt-4 text-[12px]" style={{ color: "var(--mute)" }}>
           <span className="truncate">{record.author || (record.metrics?.author_handle as string) || "官方账号"}</span>
-          <span className="shrink-0 whitespace-nowrap">{fmtDateTime(record.occurred_at)}</span>
+          <span className="shrink-0 whitespace-nowrap">{record.raw?.date_source === "index_pub_date" ? "索引标注 " : ""}{fmtDateTime(record.occurred_at)}</span>
         </div>
       </div>
     </article>

@@ -44,7 +44,7 @@ export function MonitorStatus({ brandId, dimension }: { brandId?: string; dimens
 export function SocialAccountStatus({ brandId }: { brandId?: string }) {
   const { data } = useMonitoringStatus(brandId, "marketing");
   const accounts = data?.sources?.find((source: any) => source.id === "social_accounts")?.accounts || [];
-  const labels: Record<string, string> = { ok: "采集正常", empty: "未发现公开内容", unsupported: "尚未支持", error: "采集失败", blocked: "访问受限", network: "网络异常", needs_credential: "需要凭证" };
+  const labels: Record<string, string> = { ok: "采集正常", empty: "暂无新帖", partial: "部分结果未能核对", unsupported: "尚未支持", error: "采集失败", blocked: "访问受限", network: "网络异常", needs_credential: "需要凭证" };
   if (!accounts.length) return null;
   return <div className="flex flex-wrap gap-3 text-[12px]" aria-label="社媒账号采集状态">
     {accounts.map((account: any) => <div key={account.id} className="rounded-md border px-3 py-2" style={{ borderColor: "var(--hairline)", color: ["ok", "empty"].includes(account.last_status) ? "var(--body)" : "var(--warning, #b45309)" }} title={account.last_error || ""}>

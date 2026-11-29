@@ -21,20 +21,18 @@ from .creators.base import CreatorPost
 from .base import CollectionBatch
 from ..media_cache import cache_social_cover
 from .public_social import collect_instagram_public, collect_tiktok_public
+from .social_api import AccountAPIError, collect_api_account
 
 SOURCE_ID = "social_accounts"
 UNSUPPORTED_PLATFORM_MESSAGE = {
-    "facebook": "Facebook 公开主页采集尚未接入；Graph API 通常只允许已授权主页。",
-    "linkedin": "LinkedIn 公司动态采集尚未接入；官方接口权限受限，不建议直接爬取竞品页面。",
     "pinterest": "Pinterest 账号内容采集尚未接入。",
-    "x": "X 公开账号页面对未登录访问和自动化采集限制严格，免费稳定适配器尚未接入。",
 }
 
 _ATOM = "http://www.w3.org/2005/Atom"
 _YT = "http://www.youtube.com/xml/schemas/2015"
 _MEDIA = "http://search.yahoo.com/mrss/"
 _YT_WEB_METRICS_LIMIT = 12
-RETRY_STATUSES = {"blocked", "network", "error", "needs_credential"}
+RETRY_STATUSES = {"blocked", "network", "error", "needs_credential", "partial"}
 
 
 def social_account_status(conn: sqlite3.Connection, brand_id: str | None = None) -> dict:
@@ -48,8 +46,11 @@ def social_account_status(conn: sqlite3.Connection, brand_id: str | None = None)
     unavailable = [row for row in accounts if row["last_status"] in RETRY_STATUSES | {"unsupported"}]
     successful = any(row["last_status"] in {"ok", "empty"} for row in accounts)
     status = "ok"
-    if unavailable:
-        status = "partial" if successful else ("error" if any(row["last_status"] in RETRY_STATUSES for row in unavailable) else "unsupported")
+    if unavailable and successful:
+        status = "partial"
+    elif unavailable:
+        reasons = {row["last_status"] for row in unavailable}
+        status = reasons.pop() if len(reasons) == 1 else "error"
     return {"status": status, "error": "; ".join(
         f"{row['platform']}: {row['last_error'] or row['last_status']}" for row in unavailable
     )[:500], "accounts": accounts}
@@ -59,6 +60,8 @@ def social_next_collect_at(conn: sqlite3.Connection, brand_id: str | None, now: 
     accounts = social_account_status(conn, brand_id)["accounts"]
     deadlines = []
     for account in accounts:
+        if account["last_status"] == "unsupported" and account["platform"].lower() in {"x", "facebook", "linkedin"}:
+            return now
         try:
             last = datetime.fromisoformat((account["last_collect_at"] or "").replace("Z", "+00:00"))
             if last.tzinfo is None:
@@ -98,7 +101,8 @@ def _active_links(conn: sqlite3.Connection, brand_id: str, *, force: bool) -> li
     retry_before = (now - timedelta(hours=1)).isoformat()
     due_clause = "" if force else (
         "AND (last_collect_at IS NULL OR julianday(last_collect_at) <= julianday(?) "
-        "OR (last_status IN ('blocked', 'network', 'error', 'needs_credential') "
+        "OR (last_status = 'unsupported' AND lower(platform) IN ('x', 'facebook', 'linkedin')) "
+        "OR (last_status IN ('blocked', 'network', 'error', 'needs_credential', 'partial') "
         "AND julianday(last_collect_at) <= julianday(?)))"
     )
     params: tuple = (brand_id,) if force else (brand_id, (now - timedelta(days=1)).isoformat(), retry_before)
@@ -744,6 +748,8 @@ def collect_social_accounts(conn: sqlite3.Connection, brand: dict) -> list[dict]
                 _cache_youtube_channel_id(conn, link, channel_id)
             elif platform in {"instagram", "tiktok"}:
                 posts = _public_social_posts(platform, link["url"])
+            elif platform in {"x", "facebook", "linkedin"}:
+                posts = collect_api_account(conn, platform, link["url"], link["id"], brand.get("official_website") or "")
             else:
                 message = UNSUPPORTED_PLATFORM_MESSAGE.get(
                     platform,
@@ -766,15 +772,27 @@ def collect_social_accounts(conn: sqlite3.Connection, brand: dict) -> list[dict]
             collected_at = utc_now()
             for post in posts:
                 post.raw["collected_at"] = collected_at
-            payloads.extend(_payload(brand, link, post) for post in posts)
-            if posts:
+            new_posts = _refresh_existing_social_records(conn, [_payload(brand, link, post) for post in posts])
+            payloads.extend(new_posts)
+            if getattr(posts, "coverage", ""):
+                summary = f"新增 {len(new_posts)} 条。" if new_posts else "已核对的结果暂无新增。"
+                status = "ok" if new_posts else "empty"
+                if posts.unresolved:
+                    summary += f"另有 {posts.unresolved} 条候选未能核对原文。"
+                    status = "partial"
+                _touch_link(conn, link["id"], status, summary + posts.coverage)
+            elif posts and not new_posts and platform in {"x", "facebook", "linkedin"}:
+                _touch_link(conn, link["id"], "empty", "已检查该账号的最新公开帖子，暂无新帖。")
+            elif posts:
                 _touch_link(conn, link["id"], "ok")
             else:
                 _touch_link(conn, link["id"], "empty", "本次未发现该官方账号的公开内容或新内容。")
         except PermissionError as exc:
             _touch_link(conn, link["id"], "needs_credential", str(exc))
+        except AccountAPIError as exc:
+            _touch_link(conn, link["id"], exc.status, str(exc))
         except Exception as exc:
             status, message = _error_status(exc)
             _touch_link(conn, link["id"], status, message)
     state = social_account_status(conn, brand.get("id") or "")
-    return CollectionBatch(_refresh_existing_social_records(conn, payloads), status=state["status"], error=state["error"])
+    return CollectionBatch(payloads, status=state["status"], error=state["error"])

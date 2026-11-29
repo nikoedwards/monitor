@@ -27,10 +27,11 @@ FIELD_TO_KEY = {
     "meta_access_token": "meta_access_token",
     "boss_cookie": "boss_cookie",
     "linkedin_cookie": "linkedin_cookie",
+    "linkedin_access_token": "linkedin_access_token",
 }
 
 # Secret fields: empty value on update means "leave unchanged".
-SECRET_FIELDS = {"api_key", "sellersprite_secret_key", "youtube_api_key", "x_bearer_token", "ensembledata_token", "meta_access_token", "boss_cookie", "linkedin_cookie"}
+SECRET_FIELDS = {"api_key", "sellersprite_secret_key", "youtube_api_key", "x_bearer_token", "ensembledata_token", "meta_access_token", "boss_cookie", "linkedin_cookie", "linkedin_access_token"}
 
 
 def _set(conn: sqlite3.Connection, key: str, value: str) -> None:
@@ -92,6 +93,7 @@ def get_settings(conn: sqlite3.Connection = Depends(get_conn)):
         "boss_configured": bool(boss_cookie),
         "boss_key_hint": _mask(boss_cookie),
         "linkedin_configured": bool(linkedin_cookie),
+        "linkedin_posts_configured": bool(_stored_credential(conn, "linkedin_access_token")),
         "linkedin_key_hint": _mask(linkedin_cookie),
     }
 

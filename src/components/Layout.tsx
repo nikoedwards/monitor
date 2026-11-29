@@ -97,7 +97,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [error, setError] = useState("");
   useEffect(() => {
     if (open && data) {
-      setForm({ base_url: data.base_url, model: data.model, app_title: data.app_title, max_tokens: Number(data.max_tokens) || 4096, api_key: "", sellersprite_secret_key: "", youtube_api_key: "", x_bearer_token: "", ensembledata_token: "", meta_access_token: "", linkedin_cookie: "" });
+      setForm({ base_url: data.base_url, model: data.model, app_title: data.app_title, max_tokens: Number(data.max_tokens) || 4096, api_key: "", sellersprite_secret_key: "", youtube_api_key: "", x_bearer_token: "", ensembledata_token: "", meta_access_token: "", linkedin_access_token: "", linkedin_cookie: "" });
       setSaved(false);
       setError("");
     }
@@ -132,10 +132,10 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
         <div className="pt-2 space-y-3" style={{ borderTop: "1px solid var(--hairline)" }}>
           <div className="flex items-center gap-2 text-[13px] mb-1" style={{ color: "var(--mute)" }}>
-            X API：{data?.x_configured ? <Badge tone="positive">已配置</Badge> : <Badge tone="warning">未配置（X 红人搜索不可用）</Badge>}
+            X API：{data?.x_configured ? <Badge tone="positive">已配置</Badge> : <Badge tone="warning">未配置</Badge>}
             {data?.x_configured && data?.x_key_hint && <span>当前：{data.x_key_hint}</span>}
           </div>
-          <Field label={data?.x_configured ? "Bearer Token（已保存，留空表示不修改）" : "Bearer Token（X 红人搜索必填）"} hint="使用 X API v2 recent search；当前只支持最近 7 天窗口。">
+          <Field label={data?.x_configured ? "Bearer Token（已保存，留空表示不修改）" : "Bearer Token"} hint="可选。官方账号默认检查公开索引；配置后可读取账号时间线并启用红人搜索。">
             <Input type="password" value={form.x_bearer_token || ""} onChange={(e) => set("x_bearer_token", e.target.value)} placeholder="X API Bearer Token" />
           </Field>
           <div className="flex items-center gap-2 text-[13px] mb-1" style={{ color: "var(--mute)" }}>
@@ -171,7 +171,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             Meta Ad Library：{data?.meta_configured ? <Badge tone="positive">API 已配置</Badge> : <Badge tone="positive">公开页面抓取</Badge>}
             {data?.meta_configured && data?.meta_key_hint && <span>当前：{data.meta_key_hint}</span>}
           </div>
-          <Field label={data?.meta_configured ? "Access Token（已保存，留空表示不修改）" : "Access Token（可选，公开页面抓取无需填写）"} hint="不填也会抓取 Meta Ad Library 公开页面；填写 META_ACCESS_TOKEN 或 FACEBOOK_ACCESS_TOKEN 后优先使用官方 API。">
+          <Field label={data?.meta_configured ? "Access Token（已保存，留空表示不修改）" : "Access Token（可选，公开页面抓取无需填写）"} hint="广告监控可读取公开广告库。Facebook 主页默认检查公开索引；配置有主页读取权限的凭证后可使用 Graph API。">
             <Input type="password" value={form.meta_access_token || ""} onChange={(e) => set("meta_access_token", e.target.value)} placeholder="Meta Graph API access token" />
           </Field>
         </div>
@@ -181,6 +181,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             LinkedIn Cookie：{data?.linkedin_configured ? <Badge tone="positive">已配置</Badge> : <Badge tone="warning">未配置（职位/员工动态不可采）</Badge>}
             {data?.linkedin_configured && data?.linkedin_key_hint && <span>当前：{data.linkedin_key_hint}</span>}
           </div>
+          <Field label={data?.linkedin_posts_configured ? "LinkedIn 公司动态 Access Token（已保存）" : "LinkedIn 公司动态 Access Token"} hint="可选。默认读取公司公开主页；使用官方接口时需要 r_organization_social 和相应的公司授权。">
+            <Input type="password" value={form.linkedin_access_token || ""} onChange={(e) => set("linkedin_access_token", e.target.value)} placeholder="LinkedIn OAuth Access Token" />
+          </Field>
           <Field label={data?.linkedin_configured ? "Cookie（已保存，留空表示不修改）" : "Cookie（登录 linkedin.com 后从浏览器复制）"} hint="抓取 LinkedIn 个人/员工动态可能违反其服务条款，请自行评估合规与账号风险，仅作最佳努力采集。">
             <Textarea rows={2} value={form.linkedin_cookie || ""} onChange={(e) => set("linkedin_cookie", e.target.value)} placeholder="li_at=…; JSESSIONID=… （会话失效需重新粘贴）" />
           </Field>
@@ -201,10 +204,11 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
               if (!payload.x_bearer_token) delete payload.x_bearer_token;
               if (!payload.ensembledata_token) delete payload.ensembledata_token;
               if (!payload.meta_access_token) delete payload.meta_access_token;
+              if (!payload.linkedin_access_token) delete payload.linkedin_access_token;
               if (!payload.linkedin_cookie) delete payload.linkedin_cookie;
               try {
                 await save.mutateAsync(payload);
-                setForm((f: any) => ({ ...f, api_key: "", sellersprite_secret_key: "", youtube_api_key: "", x_bearer_token: "", ensembledata_token: "", meta_access_token: "", linkedin_cookie: "" }));
+                setForm((f: any) => ({ ...f, api_key: "", sellersprite_secret_key: "", youtube_api_key: "", x_bearer_token: "", ensembledata_token: "", meta_access_token: "", linkedin_access_token: "", linkedin_cookie: "" }));
                 setSaved(true);
               } catch (e: any) {
                 setError(e?.message || "保存失败");

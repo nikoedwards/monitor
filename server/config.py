@@ -40,6 +40,7 @@ CREDENTIALS = {
     "sellersprite_secret_key": os.environ.get("SELLERSPRITE_SECRET_KEY", ""),
     "boss_cookie": os.environ.get("BOSS_COOKIE", ""),
     "linkedin_cookie": os.environ.get("LINKEDIN_COOKIE", ""),
+    "linkedin_access_token": os.environ.get("LINKEDIN_ACCESS_TOKEN", ""),
 }
 
 
