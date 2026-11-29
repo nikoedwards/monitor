@@ -27,8 +27,26 @@ class RemoteMcpTests(unittest.TestCase):
                 issued = client.post(mcp_keys.KEY_PATH, headers={"Origin": "http://localhost"})
                 self.assertIn("no-store", issued.headers["cache-control"])
                 key = issued.json()
+                pairing = client.post(mcp_keys.KEY_PATH + "/pair").json()
+                expired = client.post(mcp_keys.KEY_PATH + "/pair").json()
                 self.assertFalse(mcp_keys.accepts(key["key"], b"rotated-site-code"))
                 client.cookies.clear()
+                client.headers["Authorization"] = "Bearer " + expired["code"]
+                with patch.object(mcp_keys.time, "time", return_value=4102444800):
+                    self.assertEqual(client.post(mcp_keys.REDEEM_PATH).status_code, 401)
+                client.headers["Authorization"] = "Bearer " + pairing["code"]
+                self.assertEqual(client.post("/mcp", json=rpc).status_code, 401)
+                self.assertEqual(client.post(mcp_keys.KEY_PATH + "/pair").status_code, 401)
+                redeemed = client.post(mcp_keys.REDEEM_PATH)
+                self.assertEqual(redeemed.status_code, 200)
+                self.assertIn("no-store", redeemed.headers["cache-control"])
+                self.assertEqual(client.post(mcp_keys.REDEEM_PATH).status_code, 401)
+                client.headers["Authorization"] = "Bearer " + redeemed.json()["key"]
+                self.assertEqual(client.post("/mcp", json=rpc).status_code, 200)
+                self.assertEqual(client.get("/api/integrations/overview").status_code, 401)
+                client.headers["Authorization"] = "Bearer test-only"
+                self.assertEqual(client.delete(f"{mcp_keys.KEY_PATH}/{pairing['id']}").status_code, 204)
+                self.assertFalse(mcp_keys.accepts(redeemed.json()["key"], b"test-only"))
                 client.headers["Authorization"] = f"Bearer {key['key']}"
                 self.assertEqual(client.post("/mcp", json=rpc).status_code, 200)
                 self.assertEqual(client.get("/api/integrations/overview").status_code, 401)

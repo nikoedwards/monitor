@@ -43,14 +43,18 @@ def check(url):
         return check_tools(url, None)
     keys_url = url.removesuffix("/mcp") + "/api/integrations/mcp-keys"
     opener = build_opener(HTTPRedirectHandler)
-    issue = Request(keys_url, method="POST")
+    issue = Request(keys_url + "/pair", method="POST")
     issue.add_unredirected_header("Authorization", f"Bearer {site_code}")
     with opener.open(issue, timeout=20) as response:
         issued = json.load(response)
     try:
-        if not issued["key"].startswith("mon_"):
+        redeem = Request(keys_url + "/redeem", method="POST")
+        redeem.add_unredirected_header("Authorization", "Bearer " + issued["code"])
+        with opener.open(redeem, timeout=20) as response:
+            key = json.load(response)["key"]
+        if not key.startswith("mon_"):
             raise RuntimeError("Expected a dedicated MCP key")
-        check_tools(url, issued["key"])
+        check_tools(url, key)
     finally:
         revoke = Request(keys_url + "/" + issued["id"], method="DELETE")
         revoke.add_unredirected_header("Authorization", f"Bearer {site_code}")

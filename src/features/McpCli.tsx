@@ -65,6 +65,79 @@ const terminalInstructions: Record<System, string> = {
   Linux: "解压 ZIP 文件，在包含 monitor.pyz 的文件夹内右键，选择「在终端中打开」。",
 };
 
+function CodexChatConnect({ url, secure }: { url: URL; secure: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [status, setStatus] = useState("");
+  const [manual, setManual] = useState(false);
+  const [keyId, setKeyId] = useState<string | null>(null);
+
+  async function copyConnection() {
+    setBusy(true);
+    setMessage("");
+    setStatus("");
+    setManual(false);
+    try {
+      const response = await fetch("/api/integrations/mcp-keys/pair", { method: "POST", cache: "no-store" });
+      if (!response.ok) throw new Error(response.status === 401 ? "登录已过期，请刷新并重新登录。" : "接入消息生成失败，请重试。");
+      const { code, id } = await response.json();
+      setKeyId(id);
+      const text = [
+        `请帮我把 Monitor MCP 添加到这台电脑的 Codex，服务名 monitorhub，使用 Streamable HTTP，地址是 ${url.href}。`,
+        ...(code ? [
+          `一次性接入码：${code}`,
+          `请在本地脚本内用请求头 Authorization: Bearer <一次性接入码> 向 ${url.origin}/api/integrations/mcp-keys/redeem 发送一次 POST。`,
+          "在同一脚本中读取响应 JSON 的 key，直接写入当前用户 Codex 配置中 monitorhub 的 Authorization 请求头，值为 Bearer 加空格和 key。请勿在日志或回复中输出 key。",
+        ] : ["此实例允许公开查询，配置中无需凭证。"]),
+        "如果 monitorhub 已存在，请更新该条目。保存后实际调用 monitor_overview，告诉我品牌数和记录数。",
+      ].join("\n");
+      setMessage(text);
+      try {
+        await navigator.clipboard.writeText(text);
+        setStatus("已复制，粘贴到 Codex 对话框并发送即可。");
+      } catch {
+        setManual(true);
+        setStatus("请复制下面的消息，粘贴到 Codex 对话框并发送。");
+      }
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : "网络连接失败，请重试。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revoke() {
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/integrations/mcp-keys/${keyId}`, { method: "DELETE" });
+      if (!response.ok) throw new Error();
+      setKeyId(null);
+      setMessage("");
+      setManual(false);
+      setStatus("本次接入已撤销。");
+    } catch {
+      setStatus("撤销失败，请重试。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Card className="space-y-3">
+    <h3 className="font-semibold">粘贴到 Codex 对话框</h3>
+    <p className={hint}>复制接入消息，在 Codex 对话里粘贴并发送。Codex 会完成配置，并查询品牌数和记录数。</p>
+    {secure ? <>
+      <Button variant="primary" disabled={busy} onClick={copyConnection}>
+        {message && !manual ? <Check size={15} /> : <Copy size={15} />}
+        {busy ? "正在生成…" : "复制接入消息"}
+      </Button>
+      {keyId && <Button variant="ghost" disabled={busy} onClick={revoke}>撤销本次接入</Button>}
+      {(!message || keyId) && <p className={hint}>接入码 10 分钟内有效，只能使用一次。</p>}
+      {status && <p role="status" className="text-sm">{status}</p>}
+      {manual && <Snippet key={message} value={message} label="完整消息" config />}
+    </> : <a className="underline" href={new URL(location.pathname, url.origin).href}>打开 HTTPS 接入页</a>}
+  </Card>;
+}
+
 export default function McpCli() {
   const [client, setClient] = useState<Client>("codex");
   const [issued, setIssued] = useState<{ key: string | null; id: string | null } | null>(null);
@@ -84,10 +157,7 @@ export default function McpCli() {
   const securePage = local || location.protocol === "https:";
   const token = issued ? issued.key : "YOUR_MONITOR_KEY";
   const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
-  const config = client === "codex"
-    ? [`[mcp_servers.monitorhub]`, `url = "${remoteUrl.href}"`,
-       ...(headers ? [`http_headers = { Authorization = "${headers.Authorization}" }`] : [])].join("\n")
-    : JSON.stringify({ mcpServers: { monitorhub: { type: client === "claude" ? "http" : undefined, url: remoteUrl.href, headers } } }, null, 2);
+  const config = JSON.stringify({ mcpServers: { monitorhub: { type: client === "claude" ? "http" : undefined, url: remoteUrl.href, headers } } }, null, 2);
   async function changeKey(revoke = false) {
     setError("");
     setBusy(true);
@@ -122,7 +192,7 @@ export default function McpCli() {
           </Select>
         </label>}
       </div>
-      {remote ? (
+      {client === "codex" ? <CodexChatConnect url={remoteUrl} secure={securePage} /> : remote ? (
         <ol className="space-y-3">
           <Step number={1} title="生成 MCP 密钥">
             {securePage ? <>
@@ -135,9 +205,7 @@ export default function McpCli() {
             </> : <a className="underline" href={new URL(location.pathname, remoteUrl.origin).href}>打开 HTTPS 接入页生成密钥</a>}
           </Step>
           <Step number={2} title={`复制到 ${clients[client]} 配置`}>
-            <p className={hint}>{client === "codex"
-              ? "打开用户目录下的 .codex/config.toml，粘贴下面这段配置。已有 [mcp_servers.monitorhub] 时，替换原来的这一段。"
-              : `打开${client === "cursor" ? "用户目录下的 .cursor/mcp.json" : "项目目录下的 .mcp.json"}。新文件可直接粘贴；已有配置时，将 monitorhub 条目加入 mcpServers。请将含密钥的文件保存在本机。`}</p>
+            <p className={hint}>{`打开${client === "cursor" ? "用户目录下的 .cursor/mcp.json" : "项目目录下的 .mcp.json"}。新文件可直接粘贴；已有配置时，将 monitorhub 条目加入 mcpServers。请将含密钥的文件保存在本机。`}</p>
             <Snippet key={config} value={config} label="MCP 配置" config ready={!!issued} />
           </Step>
           <Step number={3} title="向模型提问">

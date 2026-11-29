@@ -76,6 +76,9 @@ class AccessGate(BaseHTTPMiddleware):
             return await self.unlock(request)
 
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        if path == mcp_keys.REDEEM_PATH and request.method == "POST":
+            request.state.mcp_key_context = self.code
+            return await call_next(request)
         cookie = request.cookies.get(COOKIE_NAME, "").encode()
         site_access = hmac.compare_digest(cookie, self.session) or (
             scheme.lower() == "bearer" and (

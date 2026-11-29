@@ -450,7 +450,8 @@ CREATE TABLE IF NOT EXISTS voc_actions (
 
 CREATE TABLE IF NOT EXISTS mcp_access_keys (
   id TEXT PRIMARY KEY,
-  verifier TEXT NOT NULL UNIQUE
+  verifier TEXT NOT NULL UNIQUE,
+  pair_until INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -808,6 +809,7 @@ MIGRATIONS = [
     ("linkedin_profiles", "notes", "TEXT"),
     ("linkedin_profiles", "last_profile_change_at", "TEXT"),
     ("market_share_snapshots", "app_rating", "REAL"),
+    ("mcp_access_keys", "pair_until", "INTEGER"),
     ("market_share_snapshots", "app_store_apps", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
