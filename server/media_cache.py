@@ -57,6 +57,6 @@ def cache_social_cover(post_url: str, image_url: str) -> str:
         return f"/api/media/cache/{cover_key(post_url)}"
     content = fetch_bytes(
         image_url, timeout=8, max_bytes=MAX_IMAGE_BYTES + 1,
-        headers={"Referer": "https://www.instagram.com/", "Sec-Fetch-Dest": "image"},
+        headers={"Referer": post_url, "Sec-Fetch-Dest": "image"},
     )
     return save_cover(post_url, content)

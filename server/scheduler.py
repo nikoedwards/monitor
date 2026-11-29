@@ -60,20 +60,20 @@ def _collector_is_due(conn, source_id: str, brand_id: str, cadence: str, now: da
     return now >= due_at
 
 
-def _run_due_collections() -> None:
+def _run_due_collections(*, social_only: bool = False) -> None:
     with db() as conn:
         brands = [dict(r) for r in conn.execute("SELECT * FROM brands").fetchall()]
     if not brands:
         return
     for spec in REGISTRY:
-        if spec.collect is None or spec.status != "ready":
+        if (spec.id == "social_accounts") != social_only or spec.collect is None or spec.status != "ready":
             continue
         for brand in brands:
             try:
                 with db() as conn:
                     if not _collector_is_due(conn, spec.id, brand["id"], spec.cadence, datetime.now(timezone.utc)):
                         continue
-                    if not SCHEDULER_WORK_SLOT.acquire(blocking=False):
+                    if not SCHEDULER_WORK_SLOT.acquire(timeout=3 if social_only else 0):
                         continue
                     try:
                         run_collector(conn, spec, brand)
@@ -220,6 +220,17 @@ def _run_due_web_snapshots() -> None:
             continue
 
 
+def _social_loop() -> None:
+    # A busy browser slot or interrupted transaction leaves accounts due. Scan
+    # again soon without shortening an account's normal cadence or retry delay.
+    while True:
+        try:
+            _run_due_collections(social_only=True)
+        except Exception:
+            logger.exception("Social scheduler cycle failed")
+        time.sleep(min(300, max(60, SCHEDULER_SECONDS)))
+
+
 def _collection_loop() -> None:
     while True:
         try:
@@ -352,6 +363,7 @@ def start_scheduler() -> None:
         target()
 
     for target, name in (
+        (_social_loop, "monitor-social"),
         (_collection_loop, "monitor-collections"),
         (_web_snapshot_loop, "monitor-web-snapshots"),
         (_voice_summary_loop, "monitor-voice-summaries"),

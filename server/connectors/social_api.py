@@ -61,15 +61,17 @@ def _x_posts(handle, account_url, headers):
         raise FetchError("X 未返回匹配的账号，请检查用户名。")
     if user.get("protected"):
         raise AccountAPIError("blocked", "该 X 账号已设置为私密。")
-    params = urlencode({"max_results": 25, "exclude": "retweets", "tweet.fields": "created_at,author_id,public_metrics"})
+    params = urlencode({"max_results": 25, "exclude": "retweets", "tweet.fields": "created_at,author_id,public_metrics,attachments",
+                        "expansions": "attachments.media_keys", "media.fields": "type,url,preview_image_url"})
     feed = _get(f"{base}/{user_id}/tweets?{params}", headers)
     if "data" not in feed and (feed.get("meta") or {}).get("result_count") == 0:
         return []
     posts = []
+    media = {str(row["media_key"]): row for row in (feed.get("includes") or {}).get("media", []) if row.get("media_key")}
     for item in _items(feed, "data"):
         if item.get("author_id") != user_id or not item.get("created_at"):
             raise FetchError("X 帖子缺少匹配的作者或发布时间。")
-        post = XApiCreatorProvider._normalize(item, {user_id: user}, {}, f"from:{handle}")
+        post = XApiCreatorProvider._normalize(item, {user_id: user}, media, f"from:{handle}")
         if not post or not post.external_id.isdecimal():
             raise FetchError("X 帖子缺少有效 ID。")
         posts.append(post)

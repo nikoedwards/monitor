@@ -9,6 +9,7 @@ from urllib.parse import urlencode, urlparse
 from xml.etree import ElementTree as ET
 
 from ..fetchers import FetchError, fetch_bytes, fetch_bytes_post, fetch_text
+from ..post_covers import post_image_url
 from ..util import clean_text
 from .creators.base import CreatorPost
 
@@ -62,9 +63,15 @@ def linkedin_public_posts(handle: str, website: str = "") -> PublicPosts:
             date = datetime.fromisoformat(node["datePublished"].replace("Z", "+00:00"))
             if not date.tzinfo:
                 continue
+            image = node.get("image") or node.get("thumbnailUrl")
+            if isinstance(image, list):
+                image = next(iter(image), None)
+            if isinstance(image, dict):
+                image = image.get("contentUrl") or image.get("url")
             posts[activity[1]] = CreatorPost(
                 platform="linkedin", external_id=f"urn:li:activity:{activity[1]}", url=url,
                 author=author.get("name") or handle, author_handle=handle, author_url=company_url,
+                thumbnail_url=post_image_url("linkedin", image),
                 title=text[:200], body=text, occurred_at=date.astimezone(timezone.utc).isoformat(),
                 raw={"provider": "linkedin_public_company", "source_url": company_url},
             )
@@ -118,9 +125,24 @@ def facebook_public_posts(handle: str) -> PublicPosts:
             if not message or not isinstance(timestamp, int) or timestamp <= 0:
                 continue
             post_id, url = identity
+            thumbnail = ""
+            for attachment in node.get("attachments") or []:
+                if not isinstance(attachment, dict):
+                    continue
+                media = (((attachment.get("styles") or {}).get("attachment") or {}).get("media") or {})
+                for key in ("photo_image", "preferred_thumbnail", "image"):
+                    image = media.get(key) or {}
+                    if not isinstance(image, dict):
+                        continue
+                    candidate = image.get("uri") or (image.get("image") or {}).get("uri")
+                    thumbnail = post_image_url("facebook", candidate)
+                    if thumbnail:
+                        break
+                if thumbnail:
+                    break
             posts[post_id] = CreatorPost(
                 platform="facebook", external_id=post_id, url=url, author=actor.get("name") or handle,
-                author_handle=handle, author_url=page, title=message[:200], body=message,
+                author_handle=handle, author_url=page, title=message[:200], body=message, thumbnail_url=thumbnail,
                 occurred_at=datetime.fromtimestamp(timestamp, timezone.utc).isoformat(),
                 raw={"provider": "facebook_public_page", "source_url": page, "date_source": "post_creation_time"},
             )

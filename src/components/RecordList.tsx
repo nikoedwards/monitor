@@ -434,10 +434,16 @@ function HighlightedText({ record }: { record: RecordItem }) {
 }
 
 function SocialThumbnail({ record }: { record: RecordItem }) {
-  const [failed, setFailed] = useState(false);
-  const thumbnail = thumbnailSrc(recordThumbnail(record), record.platform === "instagram" ? record.url : undefined);
+  const [failedSrc, setFailedSrc] = useState<string>();
+  const official = record.source_id === "social_accounts" && ["x", "facebook", "linkedin"].includes(record.platform || "");
+  const thumbnail = official
+    ? `/api/media/social-cover/${encodeURIComponent(record.id)}`
+    : thumbnailSrc(recordThumbnail(record), record.platform === "instagram" ? record.url : undefined);
   const platform = record.platform || "social";
   const platformLabel = SOCIAL_PLATFORM_LABEL[platform] || platform;
+  if (official && failedSrc === thumbnail) {
+    return <span className="mx-4 mt-4 self-start rounded px-2 py-1 text-[11px] font-semibold" style={{ background: "var(--bg-soft-2)", color: "var(--body)" }}>{platformLabel}</span>;
+  }
   const instagramReel = platform === "instagram"
     && (record.raw?.is_video === true || record.raw?.post_type === "clips");
   const aspectClass = platform === "tiktok" || instagramReel
@@ -450,13 +456,13 @@ function SocialThumbnail({ record }: { record: RecordItem }) {
       className={`relative overflow-hidden ${aspectClass}`}
       style={{ background: SOCIAL_PLATFORM_BACKGROUND[platform] || "linear-gradient(135deg, #475569, #0f172a)" }}
     >
-      {thumbnail && !failed ? (
+      {thumbnail && failedSrc !== thumbnail ? (
         <img
           src={thumbnail}
           alt={record.title ? `${record.title} 封面` : `${platformLabel} 内容封面`}
           loading="lazy"
           referrerPolicy="origin"
-          onError={() => setFailed(true)}
+          onError={() => setFailedSrc(thumbnail)}
           className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
         />
       ) : (

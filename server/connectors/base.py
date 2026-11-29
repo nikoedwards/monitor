@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
@@ -53,8 +54,22 @@ class ConnectorSpec:
         return "ready"
 
 
+# The service runs one application worker. Serialize manual and scheduled reads
+# of the same account group without retaining a lock for every brand ever seen.
+_SOCIAL_LOCKS = tuple(threading.Lock() for _ in range(64))
+
+
 def run_collector(conn: sqlite3.Connection, spec: ConnectorSpec, brand: dict) -> dict:
     """Execute a connector for a brand, persist new records, update source stats."""
+    if spec.id == "social_accounts":
+        lock = _SOCIAL_LOCKS[hash(brand.get("id")) % len(_SOCIAL_LOCKS)]
+        if not lock.acquire(blocking=False):
+            return {"source_id": spec.id, "created": 0, "filtered": 0, "status": "skipped",
+                    "error": "已有社媒采集正在进行。"}
+        try:
+            return _run_collector(conn, spec, brand)
+        finally:
+            lock.release()
     if spec.id == "reddit_search":
         from .reddit_schedule import claim_reddit_collection, finish_reddit_collection
 
@@ -82,6 +97,14 @@ def _run_collector(conn: sqlite3.Connection, spec: ConnectorSpec, brand: dict) -
         _update_source_stats(conn, spec.id, status="needs_credential", error=result["error"], added=0)
         _update_brand_run(conn, spec.id, brand.get("id"), status="needs_credential", error=result["error"], added=0)
         return result
+    social = spec.id == "social_accounts"
+    social_write_started = False
+
+    def begin_social_write():
+        nonlocal social_write_started
+        conn.execute("SAVEPOINT social_batch")
+        social_write_started = True
+
     try:
         # Give time-sensitive collectors the exact window represented by their
         # cadence. Search-engine freshness flags are only hints, so creator
@@ -106,7 +129,10 @@ def _run_collector(conn: sqlite3.Connection, spec: ConnectorSpec, brand: dict) -
                 - (timedelta(days=lookback_days) if lookback_days else window)
             ).replace(microsecond=0).isoformat(),
         }
-        payloads = spec.collect(conn, collector_brand)
+        if social:
+            payloads = spec.collect(conn, collector_brand, begin_write=begin_social_write)
+        else:
+            payloads = spec.collect(conn, collector_brand)
         if payloads is None:
             payloads = []
         created = 0
@@ -131,7 +157,14 @@ def _run_collector(conn: sqlite3.Connection, spec: ConnectorSpec, brand: dict) -
         result["error"] = getattr(payloads, "error", "")[:500]
         _update_source_stats(conn, spec.id, status=result["status"], error=result["error"], added=created)
         _update_brand_run(conn, spec.id, brand.get("id"), status=result["status"], error=result["error"], added=created)
+        if social_write_started:
+            conn.execute("RELEASE social_batch")
     except Exception as exc:  # surface, do not silently swallow
+        if social_write_started:
+            # Account timestamps and their posts must advance together.
+            conn.execute("ROLLBACK TO social_batch")
+            conn.execute("RELEASE social_batch")
+            result["created"] = 0
         result["status"] = "error"
         result["error"] = str(exc)[:500]
         _update_source_stats(conn, spec.id, status="error", error=result["error"], added=0)

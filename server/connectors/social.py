@@ -100,7 +100,7 @@ def _active_links(conn: sqlite3.Connection, brand_id: str, *, force: bool) -> li
     now = datetime.now(timezone.utc)
     retry_before = (now - timedelta(hours=1)).isoformat()
     due_clause = "" if force else (
-        "AND (last_collect_at IS NULL OR julianday(last_collect_at) <= julianday(?) "
+        "AND (julianday(last_collect_at) IS NULL OR julianday(last_collect_at) <= julianday(?) "
         "OR (last_status = 'unsupported' AND lower(platform) IN ('x', 'facebook', 'linkedin')) "
         "OR (last_status IN ('blocked', 'network', 'error', 'needs_credential', 'partial') "
         "AND julianday(last_collect_at) <= julianday(?)))"
@@ -684,7 +684,7 @@ def _payload(brand: dict, link: dict, post: CreatorPost) -> dict:
             "author_handle": post.author_handle,
             "author_url": post.author_url or link.get("url"),
             "avatar_url": post.avatar_url,
-            "thumbnail_url": post.thumbnail_url or post.avatar_url,
+            "thumbnail_url": post.thumbnail_url or (None if post.platform in {"facebook", "x", "linkedin"} else post.avatar_url),
             "rating_count": (post.raw or {}).get("rating_count"),
         },
         "raw": {**(post.raw or {}), "configured_account_url": link.get("url")},
@@ -735,17 +735,19 @@ def _refresh_existing_social_records(conn: sqlite3.Connection, payloads: list[di
     return new_payloads
 
 
-def collect_social_accounts(conn: sqlite3.Connection, brand: dict) -> list[dict]:
+def collect_social_accounts(conn: sqlite3.Connection, brand: dict, *, begin_write=None) -> list[dict]:
     """Collect new posts for all due official social-account links of one brand."""
     payloads: list[dict] = []
     force = bool(brand.get("_force_collect"))
+    pending = []
+    errors = []
     for link in _active_links(conn, brand.get("id") or "", force=force):
+        channel_id = None
         platform = (link.get("platform") or "").strip().lower()
         try:
             if platform == "youtube":
                 config = _link_config(link)
                 posts, channel_id = _youtube_posts(link["url"], config.get("youtube_channel_id") or "")
-                _cache_youtube_channel_id(conn, link, channel_id)
             elif platform in {"instagram", "tiktok"}:
                 posts = _public_social_posts(platform, link["url"])
             elif platform in {"x", "facebook", "linkedin"}:
@@ -755,10 +757,10 @@ def collect_social_accounts(conn: sqlite3.Connection, brand: dict) -> list[dict]
                     platform,
                     f"{platform or '该平台'} 的官方账号采集适配器尚未接入。",
                 )
-                _touch_link(conn, link["id"], "unsupported", message)
+                errors.append((link["id"], "unsupported", message))
                 continue
 
-            if platform == "instagram":
+            if platform in {"instagram", "facebook", "linkedin", "x"}:
                 def cache_cover(post: CreatorPost) -> None:
                     if not post.thumbnail_url:
                         return
@@ -769,30 +771,40 @@ def collect_social_accounts(conn: sqlite3.Connection, brand: dict) -> list[dict]
                         pass
                 with ThreadPoolExecutor(max_workers=3) as executor:
                     list(executor.map(cache_cover, posts))
-            collected_at = utc_now()
-            for post in posts:
-                post.raw["collected_at"] = collected_at
-            new_posts = _refresh_existing_social_records(conn, [_payload(brand, link, post) for post in posts])
-            payloads.extend(new_posts)
-            if getattr(posts, "coverage", ""):
-                summary = f"新增 {len(new_posts)} 条。" if new_posts else "已核对的结果暂无新增。"
-                status = "ok" if new_posts else "empty"
-                if posts.unresolved:
-                    summary += f"另有 {posts.unresolved} 条候选未能核对原文。"
-                    status = "partial"
-                _touch_link(conn, link["id"], status, summary + posts.coverage)
-            elif posts and not new_posts and platform in {"x", "facebook", "linkedin"}:
-                _touch_link(conn, link["id"], "empty", "已检查该账号的最新公开帖子，暂无新帖。")
-            elif posts:
-                _touch_link(conn, link["id"], "ok")
-            else:
-                _touch_link(conn, link["id"], "empty", "本次未发现该官方账号的公开内容或新内容。")
+            pending.append((link, platform, posts, channel_id))
         except PermissionError as exc:
-            _touch_link(conn, link["id"], "needs_credential", str(exc))
+            errors.append((link["id"], "needs_credential", str(exc)))
         except AccountAPIError as exc:
-            _touch_link(conn, link["id"], exc.status, str(exc))
+            errors.append((link["id"], exc.status, str(exc)))
         except Exception as exc:
             status, message = _error_status(exc)
-            _touch_link(conn, link["id"], status, message)
+            errors.append((link["id"], status, message))
+
+    # Network and image downloads have finished. Keep the SQLite write phase short.
+    if begin_write:
+        begin_write()
+    for link_id, status, message in errors:
+        _touch_link(conn, link_id, status, message)
+    for link, platform, posts, channel_id in pending:
+        if channel_id:
+            _cache_youtube_channel_id(conn, link, channel_id)
+        collected_at = utc_now()
+        for post in posts:
+            post.raw["collected_at"] = collected_at
+        new_posts = _refresh_existing_social_records(conn, [_payload(brand, link, post) for post in posts])
+        payloads.extend(new_posts)
+        if getattr(posts, "coverage", ""):
+            summary = f"新增 {len(new_posts)} 条。" if new_posts else "已核对的结果暂无新增。"
+            status = "ok" if new_posts else "empty"
+            if posts.unresolved:
+                summary += f"另有 {posts.unresolved} 条候选未能核对原文。"
+                status = "partial"
+            _touch_link(conn, link["id"], status, summary + posts.coverage)
+        elif posts and not new_posts and platform in {"x", "facebook", "linkedin"}:
+            _touch_link(conn, link["id"], "empty", "已检查该账号的最新公开帖子，暂无新帖。")
+        elif posts:
+            _touch_link(conn, link["id"], "ok")
+        else:
+            _touch_link(conn, link["id"], "empty", "本次未发现该官方账号的公开内容或新内容。")
     state = social_account_status(conn, brand.get("id") or "")
     return CollectionBatch(payloads, status=state["status"], error=state["error"])

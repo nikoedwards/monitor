@@ -1,6 +1,8 @@
 """Same-origin media proxy for third-party social thumbnails."""
 from __future__ import annotations
 
+import json
+import time
 from html import unescape
 import re
 from urllib.parse import urlparse
@@ -8,6 +10,8 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 
+from .db import db
+from .post_covers import recover_cover
 from .fetchers import FetchError, fetch_bytes
 from .media_cache import CACHE_DIR, cached_cover, image_type, save_cover
 
@@ -88,6 +92,28 @@ def _instagram_embed_cover(post_url: str) -> bytes:
     if not image_type(content) or len(content) > 5_000_000:
         raise FetchError("Invalid cover response")
     return content
+
+
+@router.get("/social-cover/{record_id}")
+def official_post_cover(record_id: str):
+    with db() as conn:
+        row = conn.execute(
+            "SELECT platform, url, metrics_json, raw_json FROM records WHERE id=? AND source_id='social_accounts' "
+            "AND platform IN ('x','facebook','linkedin')", (record_id,),
+        ).fetchone()
+    if not row or not row["url"]:
+        raise HTTPException(status_code=404, detail="Post not found")
+    path = cached_cover(row["url"])
+    if not path.is_file():
+        metrics = json.loads(row["metrics_json"] or "{}")
+        raw = json.loads(row["raw_json"] or "{}")
+        stored = metrics.get("thumbnail_url") or raw.get("thumbnail_url") or raw.get("image_url") or ""
+        if stored == metrics.get("avatar_url"):
+            stored = ""
+        if not recover_cover(row["platform"], row["url"], stored, int(time.time()) // 300):
+            raise HTTPException(status_code=404, detail="Post image unavailable",
+                                headers={"Cache-Control": "private, max-age=300"})
+    return social_cover(path.name)
 
 
 @router.get("/thumbnail")

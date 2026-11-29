@@ -76,7 +76,7 @@ async def secure_snapshot_archives(request, call_next):
     response = await (time_analysis_request(request, call_next) if request.url.path.lower() in ANALYSIS_PATHS else call_next(request))
     path = request.url.path.lower()
     snapshot_image = path.startswith("/api/web/snapshots/") and path.endswith(("/comparison", "/preview")) and response.status_code < 400
-    if path.startswith("/api/") and not snapshot_image and not path.startswith(("/api/media/thumbnail", "/api/media/cache/")):
+    if path.startswith("/api/") and not snapshot_image and not path.startswith(("/api/media/thumbnail", "/api/media/cache/", "/api/media/social-cover/")):
         response.headers["Cache-Control"] = "no-store"
         response.headers["Pragma"] = "no-cache"
     if path.startswith("/snapshots/"):
