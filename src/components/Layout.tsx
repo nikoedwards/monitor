@@ -235,7 +235,7 @@ export function Topbar({ brandId }: { brandId?: string }) {
     >
       <div className="flex items-center gap-3">
         <NavLink to="/" aria-label="顺藤 · Monitor Hub 首页" className="flex shrink-0 items-center cursor-pointer">
-          <img src={headerLogo} alt="顺藤" className={showVineLogo ? "h-11 w-11 sm:h-12 sm:w-12" : "h-[1.8rem] w-auto sm:h-8"}
+          <img src={headerLogo} alt="顺藤" className={showVineLogo ? "size-[2.2rem] sm:size-[2.4rem]" : "h-[1.8rem] w-auto sm:h-8"}
             style={{ filter: !showVineLogo && theme === "dark" ? "invert(1)" : undefined }} />
         </NavLink>
         <BrandSwitcher brandId={brandId} />
