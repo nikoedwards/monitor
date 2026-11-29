@@ -634,8 +634,10 @@ def voc_records(
 
 
 def prepare_voice_summaries(conn: sqlite3.Connection, brand_id: str) -> None:
-    """Prepare the issues, source examples and feedback on the default 30-day view."""
-    start, end = resolve_window(30, None, None)
+    """Prepare issues, source examples and feedback on the default seven-day view."""
+    from .common import weekly_summary_window
+
+    start, end = weekly_summary_window()
     records = _load_voice_records(conn, brand_id, start, end)
     _apply_cached_voice_summaries(conn, records)
     ids = [topic["representative_record_id"] for topic in _topic_breakdown(records)

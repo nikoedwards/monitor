@@ -256,6 +256,11 @@ def _safe_date(value: str | None) -> date | None:
         return None
 
 
+def weekly_summary_window() -> tuple[str, str]:
+    end = datetime.now(timezone(timedelta(hours=8))).date()
+    return (end - timedelta(days=6)).isoformat(), end.isoformat()
+
+
 def resolve_window(days: int | None = None, start_date: str | None = None, end_date: str | None = None) -> tuple[str, str]:
     """Normalize (days | start_date | end_date) into a concrete [start, end] ISO date pair.
 

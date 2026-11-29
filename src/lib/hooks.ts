@@ -181,7 +181,7 @@ function useExecutiveSummary(scope: "overview" | "marketing/overview", brandId?:
     queryFn: async (): Promise<OverviewSummaryState> => {
       const previous = client.getQueryData<OverviewSummaryState>(queryKey);
       const polling = previous?.generation?.status === "running";
-      const next = await read({ cached_only: polling });
+      const next = await read({ cached_only: polling || range?.preset !== "7d" });
       if (polling && !next.generation) {
         return { ...previous, ...next, generation: { status: "failed", error: "后台生成已中断，请重试。" } };
       }
@@ -514,7 +514,8 @@ export function useInsightsSummary(brandId?: string, dimension?: string, channel
     staleTime: 24 * 60 * 60 * 1000,
     retry: false,
     refetchOnMount: background ? "always" : true,
-    refetchInterval: (query) => query.state.data?.generation?.status === "running" ? 2000 : false,
+    refetchInterval: (query) => query.state.data?.generation?.status === "running" ? 2000
+      : range?.preset === "7d" && query.state.data?.cache_miss ? 60_000 : false,
   });
   const generate = usePersistentTaskMutation<any, { refresh?: boolean }>(
     storageKey,
@@ -640,23 +641,26 @@ export function useCreatorsSync() {
   });
 }
 
-export function useCreatorsReport(brandId?: string, productId?: string) {
+export function useCreatorsReport(brandId?: string, productId?: string, range?: TimeRange, platform?: string) {
   const qc = useQueryClient();
-  const queryKey = ["creators-report", brandId, productId];
-  const storageKey = persistentTaskKey("creators-report", [brandId, productId]);
+  const params = { brand_id: brandId, product_id: productId, platform, ...rangeParams(range) };
+  const queryKey = ["creators-report", params];
+  const storageKey = persistentTaskKey("creators-report", [params]);
   const query = useQuery({
     queryKey,
-    queryFn: () => api.get<{ report?: string; cache_miss?: boolean }>(`/api/creators/report${qs({ brand_id: brandId, product_id: productId, cached_only: true })}`),
+    queryFn: () => api.get<{ report?: string; cache_miss?: boolean }>(`/api/creators/report${qs({ ...params, cached_only: true })}`),
     enabled: !!brandId,
     staleTime: 24 * 60 * 60 * 1000,
+    refetchOnMount: "always",
+    refetchInterval: (query) => range?.preset === "7d" && query.state.data?.cache_miss ? 60_000 : false,
     retry: false,
   });
   const generate = usePersistentTaskMutation<{ report: string }, { refresh?: boolean }>(
     storageKey,
-    ({ refresh = false }) => api.get<{ report: string }>(`/api/creators/report${qs({ brand_id: brandId, product_id: productId, refresh })}`),
+    ({ refresh = false }) => api.get<{ report: string }>(`/api/creators/report${qs({ ...params, refresh })}`),
     (data) => qc.setQueryData(queryKey, data),
   );
-  return { ...query, data: query.data ? (query.data.cache_miss ? undefined : query.data) : generate.data, generate };
+  return { ...query, data: query.data?.report ? query.data : undefined, generate };
 }
 
 // ---------------------------------------------------------------- sales
@@ -1023,7 +1027,8 @@ export function useAnalyzeJd(brandId?: string, range?: TimeRange, filters: { pla
     staleTime: 24 * 60 * 60 * 1000,
     refetchOnMount: "always",
     retry: retryHiringAnalysis,
-    refetchInterval: (query) => query.state.status !== "error" && query.state.data?.generation?.status === "running" ? 2000 : false,
+    refetchInterval: (query) => query.state.status !== "error" && query.state.data?.generation?.status === "running" ? 2000
+      : range?.preset === "7d" && query.state.data?.cache_miss ? 60_000 : false,
   });
   const generate = useMutation({
     mutationFn: ({ refresh = false, request_id }: { refresh?: boolean; request_id: string }) => requestHiringAnalysis(api.post<any>(`/api/hiring/analyze${qs({ ...params, refresh, request_id })}`)),
@@ -1081,7 +1086,7 @@ export function useWebAnalysis(brandId?: string, monitorId?: string, range?: Tim
     generation?: { status: "running" | "completed" | "failed"; error?: string };
   };
   const request = (options: { cached_only?: boolean; refresh?: boolean }) =>
-    api.post<State>(`/api/web/analyze${qs({ brand_id: brandId, monitor_id: monitorId, ...rp, background: true, ...options })}`);
+    api.post<State>(`/api/web/analyze${qs({ brand_id: brandId, monitor_id: monitorId, ...rp, background: true, prepared: range?.preset === "7d", ...options })}`);
   const query = useQuery({
     queryKey,
     queryFn: async () => {
@@ -1094,7 +1099,8 @@ export function useWebAnalysis(brandId?: string, monitorId?: string, range?: Tim
     },
     enabled: !!brandId && !!range,
     refetchOnMount: "always",
-    refetchInterval: (q) => q.state.data?.generation?.status === "running" ? 2000 : false,
+    refetchInterval: (q) => q.state.data?.generation?.status === "running" ? 2000
+      : range?.preset === "7d" && q.state.data && "cache_miss" in q.state.data ? 60_000 : false,
   });
   const generate = useMutation({
     mutationKey: queryKey,

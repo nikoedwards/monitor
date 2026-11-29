@@ -248,39 +248,84 @@ def _voice_summary_loop() -> None:
                         prepare_voice_summaries(conn, brand["id"])
                 except Exception:
                     logger.exception("Voice summary preparation failed for %s", brand["id"])
-            with db() as conn:
-                _prepare_dashboard_summaries(conn)
         except Exception:
-            logger.exception("Summary scheduler cycle failed")
+            logger.exception("Voice summary scheduler cycle failed")
         time.sleep(max(60, min(SCHEDULER_SECONDS, 600)))
 
 
 def _prepare_dashboard_summaries(conn) -> None:
+    from fastapi import HTTPException
+
     from . import ai
-    from .domains.common import resolve_window
-    from .domains.content import marketing_overview_summary
-    from .domains.insights import overview_summary
+    from .domains.common import weekly_summary_window
+    from .domains.content import VOC_SOURCE_CATALOG, marketing_overview_summary
+    from .domains.creators import creators_report
+    from .domains.hiring import analyze_hiring
+    from .domains.insights import compare_strategy_summary, insights_summary, overview_summary
+    from .domains.web import analyze_snapshots
 
     if not ai.is_configured(conn):
         return
+    start, end = weekly_summary_window()
+    window = dict(start_date=start, end_date=end, conn=conn)
     brands = conn.execute("SELECT id, is_competitor FROM brands ORDER BY is_primary DESC, name").fetchall()
+    if not brands:
+        return
     competitors = [row["id"] for row in brands if row["is_competitor"]]
-    start, end = resolve_window(30, None, None)
+    sources = ",".join(item["key"] for item in VOC_SOURCE_CATALOG)
+    tasks = [(compare_strategy_summary, {})]
     for brand in brands:
         brand_id = brand["id"]
         market_ids = list(dict.fromkeys([brand_id, *competitors]))[:12]
-        scope = dict(brand_id=brand_id, start_date=start, end_date=end, background=True, conn=conn)
-        for read, extra in ((overview_summary, {"market_brand_ids": ",".join(market_ids)}),
-                            (marketing_overview_summary, {})):
-            state = read(**scope, **extra, cached_only=True)
-            if state.get("mode") or state.get("generation"):
+        tasks.extend([
+            (overview_summary, dict(brand_id=brand_id, market_brand_ids=",".join(market_ids))),
+            (marketing_overview_summary, dict(brand_id=brand_id)),
+            (insights_summary, dict(brand_id=brand_id, dimension="voc", sources=sources)),
+        ])
+        for channel in ("community", "social", "media", "creators"):
+            tasks.append((insights_summary, dict(brand_id=brand_id, dimension="marketing", channel=channel)))
+        tasks.extend([
+            (analyze_hiring, dict(brand_id=brand_id)),
+            (analyze_snapshots, dict(brand_id=brand_id, prepared=True)),
+            (creators_report, dict(brand_id=brand_id)),
+        ])
+
+    for read, scope in tasks:
+        if weekly_summary_window()[1] != end:
+            break
+        try:
+            if read is creators_report:
+                read(**window, **scope)
                 continue
-            state = read(**scope, **extra)
-            # Share the page's job; keep at most one scheduler-initiated dashboard
-            # analysis in flight so interactive requests can use the other worker.
+            # Share the page's job and keep one worker free for manual requests.
+            params = {**window, **scope, "background": True}
+            state = read(**params, cached_only=True)
+            running = state.get("generation", {}).get("status") == "running"
+            if not running:
+                if (state.get("mode") or state.get("summary")) and not (
+                    state.get("summary_notice") or state.get("analysis_status") == "fallback"
+                ):
+                    continue
+                state = read(**params, refresh=True)
             while state.get("generation", {}).get("status") == "running":
-                time.sleep(5)
-                state = read(**scope, **extra, cached_only=True)
+                time.sleep(3)
+                state = read(**params, cached_only=True)
+        except HTTPException as exc:
+            # Empty hiring, creator and snapshot windows can gain data later today.
+            if exc.status_code != 400:
+                logger.exception("Weekly summary failed: %s %s", read.__name__, scope)
+        except Exception:
+            logger.exception("Weekly summary failed: %s %s", read.__name__, scope)
+
+
+def _dashboard_summary_loop() -> None:
+    while True:
+        try:
+            with db() as conn:
+                _prepare_dashboard_summaries(conn)
+        except Exception:
+            logger.exception("Dashboard summary scheduler cycle failed")
+        time.sleep(max(60, min(SCHEDULER_SECONDS, 600)))
 
 
 def start_scheduler() -> None:
@@ -302,6 +347,7 @@ def start_scheduler() -> None:
         (_collection_loop, "monitor-collections"),
         (_web_snapshot_loop, "monitor-web-snapshots"),
         (_voice_summary_loop, "monitor-voice-summaries"),
+        (_dashboard_summary_loop, "monitor-weekly-summaries"),
     ):
         threading.Thread(
             target=delayed_target, args=(target, name), name=name, daemon=True,

@@ -164,7 +164,7 @@ export default function Creators() {
   const { data: roster = [] } = useCreatorsRoster(brandId, plat, selectedProductId);
   const { data: records = [] } = useRecords({ brand_id: brandId, product_id: selectedProductId, dimension: "marketing", channel: "creators", platform: plat, q: query || undefined, ...rangeParams(range), limit: 60 });
   const sync = useCreatorsSync();
-  const reportMut = useCreatorsReport(brandId, selectedProductId);
+  const reportMut = useCreatorsReport(brandId, selectedProductId, range, plat);
 
   if (isLoading || !summary) return <Spinner />;
   const t = summary.totals || {};
