@@ -436,6 +436,8 @@ def insights_summary(brand_id: str | None = None, dimension: str | None = None, 
     }.items() if value not in (None, "")}
     filter_key = json.dumps(filters, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     namespace = "insights-voc-v3" if dimension == "voc" else "insights"
+    if dimension == "marketing" and channel == "community":
+        namespace = "insights-community-v2"
     cache_key = namespace + ":" + "|".join((brand_id or "", dimension or "", channel or "", start, end, filter_key))
     background = background and dimension in {"marketing", "voc"}
     cached = ai.get_cached_summary(conn, cache_key) if background or not refresh else None
@@ -489,7 +491,7 @@ def _generate_insights_summary(conn: sqlite3.Connection, brand_id: str | None, d
     except ai.LlmError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     if not is_voice:
-        result["record_count"] = len(records)
+        result.setdefault("record_count", len(records))
     result["range"] = {"start": start, "end": end}
     result["filters"] = filters
     result["cached"] = False

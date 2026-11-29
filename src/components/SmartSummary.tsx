@@ -4,6 +4,7 @@ import { rangeLabel, type TimeRange } from "../lib/timeRange";
 import { fmtNum } from "../lib/format";
 import { AsyncProgress, Badge, Button } from "./ui";
 import { OverviewResearch } from "./OverviewResearch";
+import { CommunityFeedbackSummary } from "./CommunityFeedbackSummary";
 import { VoiceSummaryOpening } from "./VoiceSummaryOpening";
 import { CurrentFinding } from "./CurrentFinding";
 
@@ -138,10 +139,12 @@ export function SmartSummary({ brandId, dimension, channel, range, filters, labe
       )}
 
       <CurrentFinding generation={summarize.generation} complete={!!data?.summary && data?.record_count > 0}
-        hasEvidence={!!(data?.representative?.length || voiceOpening?.frequent_issues?.length || voiceOpening?.strategic_insights?.length)} />
+        hasEvidence={!!(data?.feedback_topics?.length || data?.representative?.length || voiceOpening?.frequent_issues?.length || voiceOpening?.strategic_insights?.length)} />
       {data && (
         <div className="mt-4 space-y-4">
-          {voiceOpening ? (
+          {Array.isArray(data.feedback_topics) ? (
+            <CommunityFeedbackSummary summary={data.summary} topics={data.feedback_topics} sampleCount={data.record_count} />
+          ) : voiceOpening ? (
             <VoiceSummaryOpening summary={data.summary} sentiment={data.sentiment} opening={voiceOpening} recordCount={data.record_count} sourceLabels={sourceLabels} />
           ) : data.summary && <p className="text-[14px] leading-relaxed" style={{ color: "var(--ink)" }}>{data.summary}</p>}
 
