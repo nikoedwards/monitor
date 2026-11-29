@@ -692,6 +692,18 @@ def _record_profile_snapshot(conn: sqlite3.Connection, profile: dict, snap: Prof
         if previous_row and previous_row["snapshot_date"] == day
         else []
     )
+    if changes and snap.raw.get("provider") == "public_index":
+        # An old headline can reappear after a newer profile capture.
+        try:
+            previous_evidence = json.loads(previous.get("raw_json") or "{}") or {}
+        except (ValueError, TypeError):
+            previous_evidence = {}
+        previous_stamp = previous_evidence.get("evidence_date") if isinstance(previous_evidence, dict) else None
+        previous_stamp = previous_stamp or previous.get("created_at") or ""
+        if (snap.raw.get("evidence_date") or "")[:10] < previous_stamp[:10]:
+            conn.execute("UPDATE linkedin_profiles SET last_status = 'partial', last_error = ? WHERE id = ?",
+                         ("索引中的职位证据早于上次核实的资料，已保留较新的身份。", profile["id"]))
+            return {"changed": False, "status": "partial"}
     snapshot_changes = earlier_today_changes + changes
 
     conn.execute(

@@ -382,6 +382,19 @@ class HiringPeopleTests(unittest.TestCase):
         self.assertFalse(history["profile"]["name"])
         self.assertEqual(self.conn.execute("SELECT count(*) FROM linkedin_activities").fetchone()[0], 0)
 
+    def test_stale_index_does_not_revert_newer_identity(self):
+        provider = _FakePeopleProvider()
+        person = create_employee(LinkedInProfileIn(brand_id="brand-1", profile_url="https://www.linkedin.com/in/ada/"),
+                                 self.conn)
+        with patch("server.connectors.hiring.runner.pick_people_provider", return_value=provider):
+            run_linkedin_people_collection(self.conn, {"id": "brand-1"})
+            provider.fetch_profile = lambda *_: ProfileSnapshot(name="Ada Example", title="Intern", company="Example",
+                raw={"provider": "public_index", "evidence_date": "2020-01-01T00:00:00Z"})
+            result = run_linkedin_people_collection(self.conn, {"id": "brand-1"})
+        history = employee_history(person["id"], self.conn)
+        self.assertEqual(history["profile"]["title"], "VP of AI")
+        self.assertEqual(result["profile_changes"], 0)
+
     def test_authored_public_card_requires_its_own_permalink_and_deduplicates_aliases(self):
         url = "https://www.linkedin.com/in/ada-example/"
         person = create_employee(LinkedInProfileIn(brand_id="brand-1", profile_url=url), self.conn)

@@ -43,7 +43,7 @@ def _hits(query, limit, known):
     missing = [link for link in hits if link not in links]
     if missing:
         try:
-            links.update(_index_destinations(missing, report_rate_limit=True))
+            links.update(_index_destinations(missing))
         except FetchError:
             if not links:
                 raise
@@ -137,7 +137,16 @@ def public_capture(profile, brand, identity=None, *, known=None, need_posts=True
     known = known or {}
     if identity is None or not (identity.company and identity.title):
         try:
-            identity = _identity(profile, brand, known) or identity
+            candidate = _identity(profile, brand, known)
+            if candidate and identity:
+                # A current profile takes precedence over an older indexed title.
+                for field in ("name", "title", "company"):
+                    current = getattr(identity, field)
+                    if current and current.casefold() != getattr(candidate, field).casefold():
+                        candidate = None
+                        break
+            if candidate:
+                identity = candidate
         except (FetchError, ET.ParseError, ValueError):
             pass
     if not identity or not identity.name:

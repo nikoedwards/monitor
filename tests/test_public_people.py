@@ -21,7 +21,7 @@ class PublicPeopleTests(TestCase):
             if "/in/" in query:
                 return [("Wrong Person - Director at Example", self.stale,
                          "https://www.linkedin.com/in/other-person/", "other-index"),
-                        ("Ada Example - Co-founder &amp; CEO at Example".replace("&amp;", "&"), self.stale,
+                        ("Ada Example - Co-founder & CEO at Example", self.stale,
                          self.url, "profile-index")]
             return [("Mention", date, self.other_url, "other-post"), ("Post", date, self.post_url, "index")]
         page = {"final_url": self.post_url, "json_ld": [{"@type": "SocialMediaPosting",
