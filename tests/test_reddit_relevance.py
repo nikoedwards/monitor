@@ -2,7 +2,7 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
-from server.connectors.collectors import _reddit_listing_payloads, _reddit_rss_payloads, collect_reddit
+from server.connectors.collectors import _reddit_listing_payloads, collect_reddit
 from server.db import SCHEMA
 from server.domains.common import query_records
 from server.records import insert_record
@@ -44,37 +44,6 @@ class RedditRelevanceTests(unittest.TestCase):
         self.assertEqual([item["title"] for item in payloads], ["PLAUD NotePin review"])
         self.assertEqual(payloads[0]["raw"]["matched_in"], "title")
 
-    @patch("server.connectors.collectors.parse_rss")
-    @patch("server.connectors.collectors.fetch_bytes", return_value=b"feed")
-    def test_rss_search_requires_post_url_and_visible_match(self, _fetch, parse):
-        parse.return_value = [
-            {
-                "title": "Plaud Note Pin workflow",
-                "description": "A real product discussion",
-                "url": "https://www.reddit.com/r/plaud/comments/good2/workflow/",
-                "guid": "good2",
-                "published_at": "2026-07-25T00:00:00+00:00",
-            },
-            {
-                "title": "Plaud community",
-                "description": "A community result, not a post",
-                "url": "https://www.reddit.com/r/PlaudNoteUsers/",
-                "guid": "community",
-                "published_at": "2026-07-25T00:00:00+00:00",
-            },
-            {
-                "title": "Which acoustic guitar should I buy?",
-                "description": "Remember to note the choice and pin it later",
-                "url": "https://www.reddit.com/r/guitar/comments/bad2/guitar/",
-                "guid": "bad2",
-                "published_at": "2026-07-25T00:00:00+00:00",
-            },
-        ]
-
-        payloads = _reddit_rss_payloads({"id": "brand-1"}, "PLAUD")
-
-        self.assertEqual([item["title"] for item in payloads], ["Plaud Note Pin workflow"])
-
     def test_collector_separates_brand_search_from_official_hub(self):
         calls = []
 
@@ -111,15 +80,15 @@ class RedditRelevanceTests(unittest.TestCase):
             payloads = collect_reddit(None, brand)
 
         self.assertEqual([item["title"] for item in payloads], [
-            "PLAUD review from another community",
             "Community announcement without the brand name",
+            "PLAUD review from another community",
         ])
         self.assertEqual(calls, [
-            ("/search.json", {"q": "PLAUD", "sort": "new", "limit": 25, "type": "link"}),
             ("/r/PLAUDAI/new.json", {"limit": 100}),
+            ("/search.json", {"q": "PLAUD", "sort": "new", "limit": 25, "type": "link"}),
         ])
-        self.assertEqual(payloads[0]["raw"]["collection_mode"], "site_search")
-        self.assertEqual(payloads[1]["raw"]["collection_mode"], "official_hub")
+        self.assertEqual(payloads[1]["raw"]["collection_mode"], "site_search")
+        self.assertEqual(payloads[0]["raw"]["collection_mode"], "official_hub")
 
     def test_record_queries_hide_old_product_searches_but_keep_official_hub(self):
         conn = sqlite3.connect(":memory:")

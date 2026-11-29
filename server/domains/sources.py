@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from ..config import CREDENTIALS, SCHEDULER_ENABLED, SCHEDULER_SECONDS
 from ..connectors.base import run_collector
 from ..connectors.registry import REGISTRY, get_spec
+from ..connectors.reddit_schedule import next_reddit_collection
 from ..connectors.social import social_account_status, social_next_collect_at
 from .common import fetch_brand, get_conn
 
@@ -113,6 +114,8 @@ def monitoring_status(
         if parsed and (last_run is None or parsed > last_run):
             last_run = parsed
         due_at = _next_collect_at(last_collect_at, spec.cadence, now)
+        if spec.id == "reddit_search" and brand_id:
+            due_at = next_reddit_collection(conn, brand_id, due_at, now)
         social = social_account_status(conn, brand_id) if spec.id == "social_accounts" else None
         if social and social["accounts"]:
             due_at = social_next_collect_at(conn, brand_id, now)

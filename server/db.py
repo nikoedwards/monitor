@@ -44,6 +44,13 @@ CREATE TABLE IF NOT EXISTS source_brand_runs (
   PRIMARY KEY (source_id, brand_id)
 );
 
+CREATE TABLE IF NOT EXISTS reddit_collection_schedule (
+  brand_id TEXT PRIMARY KEY REFERENCES brands(id) ON DELETE CASCADE,
+  failures INTEGER NOT NULL DEFAULT 0,
+  retry_at TEXT,
+  lease_until TEXT
+);
+
 CREATE TABLE IF NOT EXISTS brands (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

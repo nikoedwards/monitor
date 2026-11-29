@@ -14,6 +14,7 @@ from .config import (
 )
 from .connectors.base import run_collector
 from .connectors.registry import REGISTRY
+from .connectors.reddit_schedule import next_reddit_collection
 from .db import db
 from .snapshot import SnapshotCaptureBusy
 from .util import today
@@ -41,15 +42,18 @@ def _collector_is_due(conn, source_id: str, brand_id: str, cadence: str, now: da
         "SELECT last_collect_at FROM source_brand_runs WHERE source_id = ? AND brand_id = ?",
         (source_id, brand_id),
     ).fetchone()
-    if not row or not row["last_collect_at"]:
-        return True
+    due_at = now
     try:
-        last = datetime.fromisoformat(row["last_collect_at"].replace("Z", "+00:00"))
-        if last.tzinfo is None:
-            last = last.replace(tzinfo=timezone.utc)
+        if row and row["last_collect_at"]:
+            last = datetime.fromisoformat(row["last_collect_at"].replace("Z", "+00:00"))
+            if last.tzinfo is None:
+                last = last.replace(tzinfo=timezone.utc)
+            due_at = last + _cadence_delta(cadence)
     except (TypeError, ValueError):
-        return True
-    return now >= last.astimezone(timezone.utc) + _cadence_delta(cadence)
+        pass
+    if source_id == "reddit_search":
+        due_at = next_reddit_collection(conn, brand_id, due_at, now)
+    return now >= due_at
 
 
 def _run_due_collections() -> None:

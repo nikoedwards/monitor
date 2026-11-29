@@ -7,6 +7,7 @@ import sqlite3
 from fastapi import APIRouter, Depends, HTTPException
 
 from .. import ai
+from ..config import SCHEDULER_ENABLED
 from ..fetchers import FetchError, fetch_page
 from ..schemas import AiDraftIn, BrandAnalyzeIn, BrandFromDraftIn, BrandIn, LinkIn, LinkUpdate, ProductIn
 from ..util import (
@@ -236,7 +237,13 @@ def list_links(
             clauses.append(f"{key} = ?")
             params.append(value)
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-    rows = conn.execute(f"SELECT * FROM links{where} ORDER BY created_at DESC", params).fetchall()
+    rows = conn.execute(f"""
+        SELECT links.*, CASE WHEN ? AND channel = 'community' AND lower(platform) = 'reddit'
+            AND status = 'active' AND last_status IN ('error', 'network', 'blocked', 'needs_credential')
+            THEN (SELECT retry_at FROM reddit_collection_schedule WHERE brand_id = links.brand_id)
+            END AS next_retry_at
+        FROM links{where} ORDER BY created_at DESC
+    """, [SCHEDULER_ENABLED, *params]).fetchall()
     return {"links": [link_to_dict(r) for r in rows]}
 
 

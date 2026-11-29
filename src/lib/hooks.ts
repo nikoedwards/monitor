@@ -65,6 +65,7 @@ export function useLinks(brandId?: string, dimension?: string, channel?: string)
   return useQuery({
     queryKey: ["links", brandId, dimension, channel],
     queryFn: () => api.get<{ links: Link[] }>(`/api/links${qs({ brand_id: brandId, dimension, channel })}`).then((d) => d.links),
+    refetchInterval: (query) => query.state.data?.some((link) => link.next_retry_at) ? 60_000 : false,
     enabled: !!brandId,
   });
 }

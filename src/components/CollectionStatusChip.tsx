@@ -43,7 +43,7 @@ const STATUS_MAP: Record<string, StatusMeta> = {
   },
 };
 
-export function CollectionStatusChip({ lastStatus, lastError, lastCollectAt }: { lastStatus?: string; lastError?: string; lastCollectAt?: string }) {
+export function CollectionStatusChip({ lastStatus, lastError, lastCollectAt, nextRetryAt }: { lastStatus?: string; lastError?: string; lastCollectAt?: string; nextRetryAt?: string | null }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -71,13 +71,15 @@ export function CollectionStatusChip({ lastStatus, lastError, lastCollectAt }: {
       >
         <span className="h-1.5 w-1.5 rounded-full" style={{ background: meta.tone }} />
         {meta.label}
+        {nextRetryAt && " · 等待重试"}
       </button>
       {open && (
         <div className="absolute right-0 top-[125%] z-50 panel p-3 text-[12px] leading-relaxed" style={{ width: 280, boxShadow: "var(--shadow)" }}>
           <div className="font-semibold mb-1" style={{ color: meta.tone }}>{meta.label}</div>
           {lastCollectAt && <div style={{ color: "var(--mute)" }}>上次采集：{fmtDateTime(lastCollectAt)}</div>}
+          {nextRetryAt && <div>自动重试：{fmtDateTime(nextRetryAt)} 起，在下一轮调度执行</div>}
           <div className="mt-1" style={{ color: "var(--body)" }}><span style={{ color: "var(--mute)" }}>原因：</span>{meta.reason}</div>
-          {meta.fix && <div className="mt-1" style={{ color: "var(--body)" }}><span style={{ color: "var(--mute)" }}>解决办法：</span>{meta.fix}</div>}
+          {meta.fix && !nextRetryAt && <div className="mt-1" style={{ color: "var(--body)" }}><span style={{ color: "var(--mute)" }}>解决办法：</span>{meta.fix}</div>}
           {lastError && lastStatus !== "ok" && (
             <div className="mt-2 pt-2 break-words" style={{ borderTop: "1px solid var(--hairline)", color: "var(--mute)" }}>
               详情：{lastError}

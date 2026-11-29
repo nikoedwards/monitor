@@ -106,6 +106,7 @@ export interface Link {
   last_collect_at?: string;
   last_status?: string;
   last_error?: string;
+  next_retry_at?: string | null;
   config: Record<string, unknown>;
 }
 

@@ -27,6 +27,7 @@ from ..util import (
 )
 from .publications import enrich_publication, estimate_ave
 from .base import CollectionBatch
+from .reddit_schedule import retry_after
 from ..browser_jobs import chromium_args, restrict_resources, run_browser_job
 
 
@@ -68,7 +69,7 @@ def community_links(conn: sqlite3.Connection, brand_id: str, *, platform: str | 
     return result
 
 
-def _touch_link(conn: sqlite3.Connection, link_id, *, status: str, error: str = "") -> None:
+def _touch_link(conn: sqlite3.Connection, link_id, *, status: str, error: str = "", record_attempt: bool = False) -> None:
     """Record per-link collection status so the brand config UI shows crawl activity.
 
     `status` is one of: ok | empty | blocked | needs_credential | network | error.
@@ -77,10 +78,7 @@ def _touch_link(conn: sqlite3.Connection, link_id, *, status: str, error: str = 
     if not link_id:
         return
     now = utc_now()
-    # Keep failed community links eligible for the next scheduler pass. A
-    # blocked Reddit request should cool down and retry, rather than being
-    # treated as successfully collected for the rest of the day.
-    collect_at = None if status in {"blocked", "network", "error", "needs_credential"} else now
+    collect_at = None if not record_attempt and status in {"blocked", "network", "error", "needs_credential"} else now
     conn.execute(
         "UPDATE links SET last_collect_at = ?, last_status = ?, last_error = ?, updated_at = ? WHERE id = ?",
         (collect_at, status, (error or "")[:500], now, link_id),
@@ -220,26 +218,18 @@ def _reddit_user_agent() -> str:
 
 
 def _reddit_get(path: str, params: dict) -> dict | list:
-    """Reddit JSON request with descriptive UA, optional OAuth, and backoff retries.
-
-    Reddit throttles anonymous `*.rss` aggressively; the JSON endpoints are more
-    reliable when given a unique User-Agent. A bearer token (script app) bumps
-    rate limits considerably and is used automatically when configured.
-    """
+    """Fetch once. The scheduler persists cooldowns between attempts."""
     token = CREDENTIALS.get("reddit_bearer_token")
     base = REDDIT_OAUTH if token else REDDIT_WEB
     headers = {"User-Agent": _reddit_user_agent()}
     if token:
         headers["Authorization"] = f"bearer {token}"
     url = f"{base}{path}?{urlencode(params)}"
-    last_err: Exception | None = None
-    for attempt in range(3):
-        try:
-            return fetch_json(url, timeout=16, headers=headers)
-        except FetchError as exc:
-            last_err = exc
-            time.sleep(1.0 * (attempt + 1))
-    raise last_err or FetchError("Reddit request failed")
+    data = fetch_json(url, timeout=16, headers=headers)
+    listing = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(listing, dict) or not isinstance(listing.get("children"), list):
+        raise FetchError("Reddit 返回了无效的帖子列表")
+    return data
 
 
 def _reddit_time(created_utc) -> str | None:
@@ -322,87 +312,6 @@ def _reddit_listing_payloads(
     return payloads
 
 
-def _reddit_rss_payloads(brand: dict, query: str) -> list[dict]:
-    """Last-resort anonymous RSS fallback when the JSON endpoints are blocked."""
-    url = f"{REDDIT_WEB}/search.rss?q={quote_plus(_reddit_search_term(query))}&sort=new&limit=25"
-    try:
-        raw = fetch_bytes(url, accept="application/rss+xml,application/atom+xml", timeout=16)
-        items = parse_rss(raw, limit=25)
-    except FetchError:
-        return []
-    except Exception:
-        return []
-    payloads: list[dict] = []
-    for item in items:
-        link = item.get("url")
-        post_id = _reddit_post_id(link)
-        if not link or not post_id:
-            continue
-        title = item.get("title") or "Reddit post"
-        body = item.get("description") or title
-        relevance = query_match_evidence(query, title, body)
-        if relevance is None:
-            continue
-        payloads.append({
-            "source_id": "reddit_search",
-            "brand_id": brand.get("id"),
-            "external_id": f"{brand.get('id')}:reddit:{post_id or item.get('guid') or link}",
-            "data_type": "community_post",
-            "dimension": "marketing",
-            "channel": "community",
-            "platform": "reddit",
-            "title": title,
-            "body": body,
-            "url": link,
-            "occurred_at": item.get("published_at"),
-            "metrics": {"scope": "site"},
-            "raw": {
-                "query": query,
-                "scope": "site",
-                "collection_mode": "site_search",
-                **relevance,
-            },
-        })
-    return payloads
-
-
-def _reddit_subreddit_rss_payloads(brand: dict, subreddit: str, scope: str) -> list[dict]:
-    """Anonymous per-subreddit RSS fallback used when the JSON endpoints are 403/blocked."""
-    url = f"{REDDIT_WEB}/r/{subreddit}/new.rss?limit=100"
-    try:
-        raw = fetch_bytes(url, accept="application/rss+xml,application/atom+xml", timeout=16)
-        items = parse_rss(raw, limit=100)
-    except Exception:
-        return []
-    payloads: list[dict] = []
-    for item in items:
-        link = item.get("url")
-        post_id = _reddit_post_id(link)
-        if not link or not post_id:
-            continue
-        payloads.append({
-            "source_id": "reddit_search",
-            "brand_id": brand.get("id"),
-            "external_id": f"{brand.get('id')}:reddit:{post_id or item.get('guid') or link}",
-            "data_type": "community_post",
-            "dimension": "marketing",
-            "channel": "community",
-            "platform": "reddit",
-            "title": item.get("title") or "Reddit post",
-            "body": item.get("description") or item.get("title") or "",
-            "url": link,
-            "occurred_at": item.get("published_at"),
-            "metrics": {"subreddit": subreddit, "scope": scope},
-            "raw": {
-                "subreddit": subreddit,
-                "scope": scope,
-                "via": "rss",
-                "collection_mode": "official_hub",
-            },
-        })
-    return payloads
-
-
 def _extract_subreddit(value: str) -> str:
     """Pull a subreddit name from a configured link (`/r/anker`, `r/anker`, or `anker`)."""
     text = (value or "").strip()
@@ -418,50 +327,57 @@ def _extract_subreddit(value: str) -> str:
 
 
 def collect_reddit(conn: sqlite3.Connection, brand: dict) -> list[dict]:
-    payloads: list[dict] = []
+    batch = CollectionBatch()
+    errors = []
+    successes = 0
     query = _reddit_brand_query(brand)
-    # 1) Search all of Reddit using only the primary brand name. Product names
-    #    and other monitoring keywords intentionally do not widen this search.
+    links = community_links(conn, brand.get("id"), platform="reddit")
+    # Prioritize the configured feeds if the platform exhausts the request quota.
+    scopes = [(link, _extract_subreddit(link.get("url"))) for link in links]
     if query:
+        scopes.append((None, ""))
+    for link, subreddit in scopes:
+        rate_limited = False
+        label = (f"r/{subreddit}" if subreddit else "subreddit") if link else "全站搜索"
         try:
-            data = _reddit_get(
-                "/search.json",
-                {"q": _reddit_search_term(query), "sort": "new", "limit": 25, "type": "link"},
-            )
-            payloads.extend(_reddit_listing_payloads(data, brand, query))
-        except (FetchError, ValueError):
-            payloads.extend(_reddit_rss_payloads(brand, query))
-    # 2) Brand-configured official hubs. Every post returned by the newest feed
-    #    is accepted in feed order without keyword matching; deduplication happens downstream.
-    for link in community_links(conn, brand.get("id"), platform="reddit"):
-        link_id = link.get("id")
-        subreddit = _extract_subreddit(link.get("url"))
-        if not subreddit:
-            _touch_link(conn, link_id, status="error", error="无法解析 subreddit 名称，请填写如 r/anker 或完整链接")
-            continue
-        scope = f"subreddit:{subreddit}"
-        got = 0
-        last_exc: Exception | None = None
-        try:
-            data = _reddit_get(f"/r/{subreddit}/new.json", {"limit": 100})
-            items = _reddit_listing_payloads(data, brand, "", subreddit=subreddit, scope=scope)
-            payloads.extend(items)
-            got += len(items)
-        except (FetchError, ValueError) as exc:
-            last_exc = exc
-        # JSON endpoints blocked/failed → recover via anonymous RSS before reporting an error.
-        if got == 0 and last_exc is not None:
-            rss = _reddit_subreddit_rss_payloads(brand, subreddit, scope)
-            if rss:
-                payloads.extend(rss)
-                _touch_link(conn, link_id, status="ok", error="")
+            if link:
+                if not subreddit:
+                    raise ValueError("无法解析 subreddit 名称，请检查链接")
+                data = _reddit_get(f"/r/{subreddit}/new.json", {"limit": 100})
+                items = _reddit_listing_payloads(data, brand, "", subreddit, f"subreddit:{subreddit}")
             else:
-                status, msg = _classify_error(last_exc, default="blocked")
-                _touch_link(conn, link_id, status=status, error=msg)
-        else:
-            _touch_link(conn, link_id, status="ok" if got else "empty",
-                        error="" if got else "该 subreddit 暂无新帖子")
-    return payloads
+                data = _reddit_get("/search.json", {
+                    "q": _reddit_search_term(query), "sort": "new", "limit": 25, "type": "link",
+                })
+                items = _reddit_listing_payloads(data, brand, query)
+            batch.extend(items)
+            successes += 1
+            status, message = ("ok", "") if items else ("empty", "本次未发现帖子")
+        except (FetchError, ValueError) as exc:
+            status, message = _classify_error(exc)
+            deadline = retry_after(exc, datetime.now(timezone.utc))
+            if deadline:
+                batch.retry_after = deadline
+            rate_limited = getattr(exc.__cause__, "code", None) == 429 or bool(deadline)
+            if status in {"blocked", "needs_credential"} and ("403" in message or "401" in message):
+                if not CREDENTIALS.get("reddit_bearer_token"):
+                    message += "。服务端未配置 REDDIT_BEARER_TOKEN，本次使用匿名访问。"
+                elif "401" in message:
+                    message += "。服务端已配置 Reddit 凭证，但 Reddit 未接受本次身份验证。"
+                else:
+                    message += "。本次已使用服务端 Reddit 凭证，Reddit 拒绝读取此资源。"
+                    headers = getattr(exc.__cause__, "headers", None)
+                    if headers and "insufficient_scope" in headers.get("WWW-Authenticate", "").lower():
+                        message += " 授权范围不足，需要 read 权限。"
+            errors.append(f"{label}：{message}")
+        if link:
+            _touch_link(conn, link["id"], status=status, error=message, record_attempt=True)
+        if rate_limited:
+            break
+    if errors:
+        batch.status = "partial" if successes else "error"
+        batch.error = "；".join(errors)
+    return batch
 
 
 # ---------------------------------------------------------------- App Store

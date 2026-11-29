@@ -396,7 +396,7 @@ function TouchpointSlot({ brandId, section, platform, label, channel, placeholde
       {!feedback && !dirty && link && (
         paused
           ? <span className="text-[12px] shrink-0 px-2 h-[22px] inline-flex items-center rounded-full" style={{ background: "var(--bg-soft-2)", color: "var(--mute)", border: "1px solid var(--hairline)" }}>已暂停采集</span>
-          : <CollectionStatusChip lastStatus={link.last_status} lastError={link.last_error} lastCollectAt={link.last_collect_at} />
+          : <CollectionStatusChip lastStatus={link.last_status} lastError={link.last_error} lastCollectAt={link.last_collect_at} nextRetryAt={link.next_retry_at} />
       )}
 
       {link && !dirty && (

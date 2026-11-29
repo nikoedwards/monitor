@@ -55,6 +55,20 @@ class ConnectorSpec:
 
 def run_collector(conn: sqlite3.Connection, spec: ConnectorSpec, brand: dict) -> dict:
     """Execute a connector for a brand, persist new records, update source stats."""
+    if spec.id == "reddit_search":
+        from .reddit_schedule import claim_reddit_collection, finish_reddit_collection
+
+        lease = claim_reddit_collection(conn, brand["id"], datetime.now(timezone.utc))
+        if not lease:
+            return {"source_id": spec.id, "created": 0, "filtered": 0, "status": "skipped",
+                    "error": "Reddit 正在采集或等待重试。"}
+        result = _run_collector(conn, spec, brand)
+        finish_reddit_collection(conn, brand["id"], lease, result, datetime.now(timezone.utc))
+        return result
+    return _run_collector(conn, spec, brand)
+
+
+def _run_collector(conn: sqlite3.Connection, spec: ConnectorSpec, brand: dict) -> dict:
     result = {"source_id": spec.id, "created": 0, "filtered": 0, "status": "ok", "error": ""}
     if spec.collect is None:
         result["status"] = "skipped"
@@ -112,6 +126,8 @@ def run_collector(conn: sqlite3.Connection, spec: ConnectorSpec, brand: dict) ->
                 created += 1
         result["created"] = created
         result["status"] = getattr(payloads, "status", "ok")
+        if getattr(payloads, "retry_after", None):
+            result["retry_after"] = payloads.retry_after
         result["error"] = getattr(payloads, "error", "")[:500]
         _update_source_stats(conn, spec.id, status=result["status"], error=result["error"], added=created)
         _update_brand_run(conn, spec.id, brand.get("id"), status=result["status"], error=result["error"], added=created)

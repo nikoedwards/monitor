@@ -31,7 +31,7 @@ REGISTRY: list[ConnectorSpec] = [
     ConnectorSpec(
         id="reddit_search", name="Reddit 社群", category="community", dimension="marketing",
         tier=1, vendor="Reddit", sync_mode="scheduled", cadence="daily",
-        notes="品牌主名称全站搜索 + 配置的官方 subreddit 全量内容流(JSON 端点,可选 REDDIT_BEARER_TOKEN,回退 RSS)。",
+        notes="采集官方 subreddit 最新帖子并按品牌名全站搜索。访问受限时延时重试，支持 REDDIT_BEARER_TOKEN。",
         collect=collectors.collect_reddit,
     ),
     ConnectorSpec(
