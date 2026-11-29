@@ -44,6 +44,7 @@ class RedditRelevanceTests(unittest.TestCase):
         self.assertEqual([item["title"] for item in payloads], ["PLAUD NotePin review"])
         self.assertEqual(payloads[0]["raw"]["matched_in"], "title")
 
+    @patch.dict("server.config.CREDENTIALS", {"reddit_bearer_token": "test"})
     def test_collector_separates_brand_search_from_official_hub(self):
         calls = []
 

@@ -28,6 +28,7 @@ from ..util import (
 from .publications import enrich_publication, estimate_ave
 from .base import CollectionBatch
 from .reddit_schedule import retry_after
+from .redlisten import preview_listing
 from ..browser_jobs import chromium_args, restrict_resources, run_browser_job
 
 
@@ -300,12 +301,15 @@ def _reddit_listing_payloads(
                 "num_comments": item.get("num_comments"),
                 "subreddit": sub,
                 "scope": scope,
+                **({"preview_url": data["preview_url"]} if "preview_url" in data else {}),
             },
             "raw": {
                 "query": query,
                 "subreddit": sub,
                 "scope": scope,
                 "collection_mode": collection_mode,
+                **({"provider": "Redlisten", "provider_url": data["preview_url"],
+                    "preview_updated_at": data["preview_updated_at"]} if "preview_url" in data else {}),
                 **(relevance or {}),
             },
         })
@@ -343,12 +347,13 @@ def collect_reddit(conn: sqlite3.Connection, brand: dict) -> list[dict]:
             if link:
                 if not subreddit:
                     raise ValueError("无法解析 subreddit 名称，请检查链接")
-                data = _reddit_get(f"/r/{subreddit}/new.json", {"limit": 100})
+                data = (_reddit_get(f"/r/{subreddit}/new.json", {"limit": 100})
+                        if CREDENTIALS.get("reddit_bearer_token") else preview_listing("", subreddit))
                 items = _reddit_listing_payloads(data, brand, "", subreddit, f"subreddit:{subreddit}")
             else:
                 data = _reddit_get("/search.json", {
                     "q": _reddit_search_term(query), "sort": "new", "limit": 25, "type": "link",
-                })
+                }) if CREDENTIALS.get("reddit_bearer_token") else preview_listing(query)
                 items = _reddit_listing_payloads(data, brand, query)
             batch.extend(items)
             successes += 1
@@ -361,7 +366,7 @@ def collect_reddit(conn: sqlite3.Connection, brand: dict) -> list[dict]:
             rate_limited = getattr(exc.__cause__, "code", None) == 429 or bool(deadline)
             if status in {"blocked", "needs_credential"} and ("403" in message or "401" in message):
                 if not CREDENTIALS.get("reddit_bearer_token"):
-                    message += "。服务端未配置 REDDIT_BEARER_TOKEN，本次使用匿名访问。"
+                    message += "。Redlisten 公开预览暂时拒绝访问。"
                 elif "401" in message:
                     message += "。服务端已配置 Reddit 凭证，但 Reddit 未接受本次身份验证。"
                 else:

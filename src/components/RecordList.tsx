@@ -565,6 +565,9 @@ export function RecordList({
                 <AppRating record={r} />
                 {r.voice_source && <Badge tone="accent">来源：{VOICE_SOURCE_LABEL[r.voice_source] || r.voice_source}</Badge>}
                 {r.platform && <Badge tone="neutral">{r.platform}</Badge>}
+                {r.source_id === "reddit_search" && typeof r.metrics?.preview_url === "string" && r.metrics.preview_url.startsWith("https://redlisten.com/") && (
+                  <a href={r.metrics.preview_url} target="_blank" rel="noreferrer" className="text-[12px] text-[var(--mute)] hover:underline">来源 Redlisten</a>
+                )}
                 {r.channel && <Badge tone="neutral">{CHANNEL_LABEL[r.channel] || r.channel}</Badge>}
                 {collectionSourceLabel(r.source_id) && (
                   <Badge tone="neutral">采集：{collectionSourceLabel(r.source_id)}</Badge>

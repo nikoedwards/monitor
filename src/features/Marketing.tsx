@@ -66,7 +66,7 @@ const PLATFORM_LABEL: Record<string, string> = {
 const COMMUNITY_CRAWL_NOTE = (
   <div className="space-y-1.5">
     <div className="font-medium" style={{ color: "var(--ink)" }}>社群数据来源与采集逻辑</div>
-    <div><span style={{ color: "var(--mute)" }}>Reddit：</span>品牌主名称用于全站搜索；指定 subreddit 作为官方大本营，全部帖子按时间顺序收录且不要求关键词命中。</div>
+    <div><span style={{ color: "var(--mute)" }}>Reddit：</span>免密钥模式每小时读取 Redlisten 公开预览，覆盖指定社群最近 10 帖和品牌提及样本。两次采集间超过 10 条新帖时可能漏收。</div>
     <div><span style={{ color: "var(--mute)" }}>自建社群：</span>Discourse 取帖子与回复；Frill 等反馈站从页面内嵌数据取功能建议（帖子）；其余尝试 RSS，最后才退化为页面快照。</div>
     <div><span style={{ color: "var(--mute)" }}>Discord / FB 群 / Telegram：</span>多需登录或特权令牌，列为阶段二。</div>
     <div><span style={{ color: "var(--mute)" }}>浏览量：</span>仅汇总平台公开的帖子累计浏览量（如 Discourse），不代表去重人数或每日新增曝光；Reddit、Frill 未公开时显示「未公开」，不以投票、回复或关注人数推算。</div>

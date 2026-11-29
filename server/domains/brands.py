@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from .. import ai
 from ..config import SCHEDULER_ENABLED
+from ..connectors.reddit_schedule import reddit_provider
 from ..fetchers import FetchError, fetch_page
 from ..schemas import AiDraftIn, BrandAnalyzeIn, BrandFromDraftIn, BrandIn, LinkIn, LinkUpdate, ProductIn
 from ..util import (
@@ -240,10 +241,10 @@ def list_links(
     rows = conn.execute(f"""
         SELECT links.*, CASE WHEN ? AND channel = 'community' AND lower(platform) = 'reddit'
             AND status = 'active' AND last_status IN ('error', 'network', 'blocked', 'needs_credential')
-            THEN (SELECT retry_at FROM reddit_collection_schedule WHERE brand_id = links.brand_id)
+            THEN (SELECT retry_at FROM reddit_collection_schedule WHERE brand_id = links.brand_id AND provider = ?)
             END AS next_retry_at
         FROM links{where} ORDER BY created_at DESC
-    """, [SCHEDULER_ENABLED, *params]).fetchall()
+    """, [SCHEDULER_ENABLED, reddit_provider(), *params]).fetchall()
     return {"links": [link_to_dict(r) for r in rows]}
 
 

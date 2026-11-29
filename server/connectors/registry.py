@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 
 from ..util import utc_now
+from ..config import CREDENTIALS
 from .base import ConnectorSpec
 from . import collectors
 from . import social
@@ -30,8 +31,9 @@ REGISTRY: list[ConnectorSpec] = [
     ),
     ConnectorSpec(
         id="reddit_search", name="Reddit 社群", category="community", dimension="marketing",
-        tier=1, vendor="Reddit", sync_mode="scheduled", cadence="daily",
-        notes="采集官方 subreddit 最新帖子并按品牌名全站搜索。访问受限时延时重试，支持 REDDIT_BEARER_TOKEN。",
+        tier=1, vendor="Reddit / Redlisten", sync_mode="scheduled",
+        cadence="daily" if CREDENTIALS.get("reddit_bearer_token") else "hourly",
+        notes="免密钥模式每小时读取 Redlisten 社区最新 10 帖与品牌提及样本。已配置 Reddit 凭证时读取官方接口。",
         collect=collectors.collect_reddit,
     ),
     ConnectorSpec(

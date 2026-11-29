@@ -66,9 +66,9 @@ export const TOUCHPOINTS: TouchpointSection[] = [
       {
         platform: "reddit", label: "Reddit", channel: "community", multi: true,
         placeholder: "subreddit，如 r/anker 或 https://www.reddit.com/r/anker",
-        dataSource: "指定官方 subreddit 的全部帖子，及全站按品牌主名称发现的讨论",
-        method: "从 /new 读取指定社群的新帖，并按品牌主名称搜索全站。采集失败后自动延时重试。",
-        requires: "若 Reddit 持续拒绝访问，请检查服务端是否配置了具备读取权限的 REDDIT_BEARER_TOKEN。",
+        dataSource: "指定 subreddit 的新帖，以及按品牌主名称发现的讨论样本",
+        method: "免密钥模式每小时读取 Redlisten 公开预览，每个社群最多取最近 10 帖，保留原帖链接和发布时间。",
+        requires: "公开预览无需配置。已配置 Reddit 凭证时使用官方接口。",
       },
       {
         platform: "self_hosted", label: "自建社群/论坛", channel: "community", multi: true,

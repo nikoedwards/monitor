@@ -41,6 +41,7 @@ class SourceStatusTests(unittest.TestCase):
         self.conn.execute("UPDATE links SET status = 'paused'")
         self.assertFalse(_collector_is_due(self.conn, "reddit_search", "brand-1", "daily", now))
 
+    @patch.dict("server.config.CREDENTIALS", {"reddit_bearer_token": "test"})
     def test_reddit_rate_limit_persists_and_recovers(self):
         self.reddit_link()
         brand = {"id": "brand-1", "name": "PLAUD"}
@@ -74,6 +75,7 @@ class SourceStatusTests(unittest.TestCase):
         self.assertFalse(_collector_is_due(self.conn, spec.id, brand["id"], "daily", now + timedelta(hours=6)))
         self.assertEqual(list_links(conn=self.conn)["links"][0]["last_status"], "ok")
 
+    @patch.dict("server.config.CREDENTIALS", {"reddit_bearer_token": "test"})
     def test_partial_reddit_run_retries_despite_successful_search(self):
         self.reddit_link()
         with patch("server.connectors.collectors.fetch_json", side_effect=[
@@ -97,6 +99,31 @@ class SourceStatusTests(unittest.TestCase):
             finish_reddit_collection(self.conn, "brand-1", lease, result, now)
             now += timedelta(hours=hours)
             self.assertEqual(result["next_retry_at"], now.isoformat())
+
+    @patch.dict("server.config.CREDENTIALS", {"reddit_bearer_token": ""})
+    @patch("server.connectors.redlisten.fetch_json")
+    def test_keyless_provider_switch_collects_real_ids_and_rejects_stale_data(self, fetch):
+        self.reddit_link()
+        now = datetime.now(timezone.utc)
+        self.conn.execute("INSERT INTO reddit_collection_schedule (brand_id, failures, retry_at) VALUES ('brand-1',3,?)",
+                          ((now + timedelta(hours=6)).isoformat(),))
+        url = "https://www.reddit.com/r/PLAUDAI/comments/abc123/example/"
+        post = {"title": "Community news", "url": url, "created_utc": now.timestamp()}
+        preview = {"subreddit": "r/plaudai", "updated": now.isoformat(), "newest_posts": [post]}
+        search = {"keyword": "plaud", "updated": now.isoformat(), "sample_posts": []}
+        fetch.side_effect = [preview, search, preview, search, {**preview, "updated": "2001-01-01T00:00:00Z"}, search]
+        brand = {"id": "brand-1", "name": "PLAUD"}
+        spec = get_spec("reddit_search")
+        for count in (1, 0):
+            result = run_collector(self.conn, spec, brand)
+            self.assertEqual((result["status"], result["created"]), ("ok", count))
+        record = self.conn.execute("SELECT external_id, url, occurred_at, raw_json FROM records").fetchone()
+        self.assertEqual(record[:3], ("brand-1:reddit:abc123", url, now.replace(microsecond=0).isoformat()))
+        self.assertIn("https://redlisten.com/r/plaudai", record["raw_json"])
+        failed = run_collector(self.conn, spec, brand)
+        self.assertEqual(failed["status"], "partial")
+        self.assertIn("24 小时", failed["error"])
+        self.assertIn("next_retry_at", failed)
 
     def test_brand_status_uses_brand_run_instead_of_global_source_stats(self):
         self.conn.execute(

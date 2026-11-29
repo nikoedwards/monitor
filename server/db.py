@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS source_brand_runs (
 
 CREATE TABLE IF NOT EXISTS reddit_collection_schedule (
   brand_id TEXT PRIMARY KEY REFERENCES brands(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL DEFAULT 'reddit',
   failures INTEGER NOT NULL DEFAULT 0,
   retry_at TEXT,
   lease_until TEXT
@@ -757,6 +758,7 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) 
 
 # Additive migrations for databases created by earlier versions.
 MIGRATIONS = [
+    ("reddit_collection_schedule", "provider", "TEXT NOT NULL DEFAULT 'reddit'"),
     ("records", "brand_id", "TEXT"),
     ("records", "product_id", "TEXT"),
     ("records", "link_id", "TEXT"),

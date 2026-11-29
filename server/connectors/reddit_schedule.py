@@ -2,6 +2,12 @@
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
+from ..config import CREDENTIALS
+
+
+def reddit_provider():
+    return "reddit" if CREDENTIALS.get("reddit_bearer_token") else "redlisten"
+
 
 def retry_after(exc, now):
     response = exc.__cause__
@@ -25,6 +31,8 @@ def retry_after(exc, now):
 def next_reddit_collection(conn, brand_id, normal_due, now):
     row = conn.execute("SELECT * FROM reddit_collection_schedule WHERE brand_id = ?", (brand_id,)).fetchone()
     if row:
+        if row["provider"] != reddit_provider():
+            return datetime.fromisoformat(row["lease_until"]) if row["lease_until"] else now
         due = datetime.fromisoformat(row["retry_at"]) if row["retry_at"] else normal_due
         return datetime.fromisoformat(row["lease_until"]) if row["lease_until"] else due
     # Before cooldowns were tracked a failed link could have a successful brand run.
@@ -40,10 +48,13 @@ def next_reddit_collection(conn, brand_id, normal_due, now):
 def claim_reddit_collection(conn, brand_id, now):
     lease = (now + timedelta(minutes=30)).isoformat()
     claimed = conn.execute(
-        """INSERT INTO reddit_collection_schedule (brand_id, lease_until) VALUES (?, ?)
-           ON CONFLICT (brand_id) DO UPDATE SET lease_until = excluded.lease_until
-           WHERE (retry_at IS NULL OR retry_at <= ?) AND (lease_until IS NULL OR lease_until <= ?)""",
-        (brand_id, lease, now.isoformat(), now.isoformat()),
+        """INSERT INTO reddit_collection_schedule (brand_id, provider, lease_until) VALUES (?, ?, ?)
+           ON CONFLICT (brand_id) DO UPDATE SET lease_until = excluded.lease_until,
+              failures = CASE WHEN provider = excluded.provider THEN failures ELSE 0 END,
+              retry_at = NULL, provider = excluded.provider
+           WHERE (provider != excluded.provider OR retry_at IS NULL OR retry_at <= ?)
+             AND (lease_until IS NULL OR lease_until <= ?)""",
+        (brand_id, reddit_provider(), lease, now.isoformat(), now.isoformat()),
     )
     return lease if claimed.rowcount else None
 
