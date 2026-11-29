@@ -149,27 +149,14 @@ class MetaBrowserBudgetTests(unittest.TestCase):
                 collectors._collect_meta_public_ads_in_process({"name": "Example"}, constrained=True, timeout=60)
         browser.close.assert_called_once()
 
-    def test_low_memory_first_page_only_keeps_scoped_ads(self):
+    def test_meta_deferral_is_reported_without_a_direct_page_request(self):
         from server.connectors import collectors
-        brand = {"id": "brand", "_meta_page_ids": ["123"]}
-        ads = [{"ad_archive_id": str(i), "page_id": page_id, "snapshot": {}}
-               for i, page_id in enumerate(["123", "456"], 1)]
-        html = '<script type="application/json">' + json.dumps(ads + ads) + '</script>'
-        with patch.object(jobs, "available_memory_mb", return_value=303), patch.object(
-            collectors, "fetch_text", return_value=html
-        ) as fetch, patch.object(jobs.subprocess, "Popen") as launch:
-            batch = collectors._collect_meta_public_ads(brand)
-        self.addCleanup(jobs._COOLDOWN.clear)
-        launch.assert_not_called()
-        self.assertIn("view_all_page_id=123", fetch.call_args.args[0])
-        self.assertEqual([record["external_id"] for record in batch], ["brand:1"])
-        self.assertEqual(batch.status, "partial")
-
-    def test_first_page_without_ads_cannot_be_reported_as_success(self):
-        from server.connectors import collectors
-        with patch.object(collectors, "fetch_text", return_value="<html></html>"):
-            with self.assertRaisesRegex(FetchError, "no recognizable ads"):
-                collectors._meta_first_pages({"_meta_page_ids": ["123"]}, "deferred")
+        with patch.object(collectors, "run_browser_job", side_effect=FetchError("Browser collector deferred")), patch.object(
+            collectors, "fetch_text"
+        ) as direct_request:
+            with self.assertRaisesRegex(FetchError, "deferred"):
+                collectors._collect_meta_public_ads({"name": "Example"})
+        direct_request.assert_not_called()
 
     def test_brand_filter_retains_partial_status(self):
         from server.connectors import collectors
