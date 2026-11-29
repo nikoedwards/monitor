@@ -6,6 +6,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
+from .browser_jobs import meta_retry_interval
 from .config import (
     SCHEDULER_ENABLED,
     SCHEDULER_SECONDS,
@@ -39,7 +40,7 @@ def _collector_is_due(conn, source_id: str, brand_id: str, cadence: str, now: da
         from .connectors.social import social_next_collect_at
         return social_next_collect_at(conn, brand_id, now) <= now
     row = conn.execute(
-        "SELECT last_collect_at FROM source_brand_runs WHERE source_id = ? AND brand_id = ?",
+        "SELECT last_collect_at, last_status, last_error FROM source_brand_runs WHERE source_id = ? AND brand_id = ?",
         (source_id, brand_id),
     ).fetchone()
     due_at = now
@@ -48,7 +49,10 @@ def _collector_is_due(conn, source_id: str, brand_id: str, cadence: str, now: da
             last = datetime.fromisoformat(row["last_collect_at"].replace("Z", "+00:00"))
             if last.tzinfo is None:
                 last = last.replace(tzinfo=timezone.utc)
-            due_at = last + _cadence_delta(cadence)
+            interval = _cadence_delta(cadence)
+            if source_id == "meta_ads":
+                interval = meta_retry_interval(row["last_status"], row["last_error"], interval)
+            due_at = last + interval
     except (TypeError, ValueError):
         pass
     if source_id == "reddit_search":

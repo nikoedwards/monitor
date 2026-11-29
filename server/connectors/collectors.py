@@ -29,7 +29,7 @@ from .publications import enrich_publication, estimate_ave
 from .base import CollectionBatch
 from .reddit_schedule import retry_after
 from .redlisten import preview_listing
-from ..browser_jobs import chromium_args, restrict_resources, run_browser_job
+from ..browser_jobs import BrowserResourceError, chromium_args, restrict_resources, run_browser_job
 
 
 def brand_queries(brand: dict) -> list[str]:
@@ -1849,8 +1849,55 @@ def _meta_public_payload(ad: dict, brand: dict, query: str) -> dict | None:
     }
 
 
+def _meta_public_searches(brand: dict):
+    page_ids = [str(value) for value in (brand.get("_meta_page_ids") or []) if str(value).isdigit()]
+    return [("", page_id) for page_id in page_ids] or [(query, None) for query in brand_queries(brand)[:4]]
+
+
+def _meta_public_search_url(query, page_id):
+    params = urlencode({
+        "active_status": "all",
+        "ad_type": "all",
+        "country": "ALL",
+        "media_type": "all",
+        "search_type": "page" if page_id else "keyword_unordered",
+        **({"view_all_page_id": page_id} if page_id else {"q": query}),
+    })
+    return f"{_META_PUBLIC_URL}?{params}"
+
+
+def _meta_first_pages(brand: dict, reason: str) -> CollectionBatch:
+    """Read bounded first pages when Chromium cannot run."""
+    records = {}
+    last_problem = "no recognizable ads in scope"
+    deadline = time.monotonic() + 30
+    for query, page_id in _meta_public_searches(brand):
+        remaining = int(deadline - time.monotonic())
+        if remaining < 1:
+            break
+        try:
+            html = fetch_text(_meta_public_search_url(query, page_id), timeout=min(8, remaining),
+                              headers={"User-Agent": _META_PUBLIC_USER_AGENT, "Accept-Language": "en-US,en"})
+        except FetchError as exc:
+            last_problem = str(exc)
+            continue
+        for ad in _meta_public_ads_from_html(html):
+            if page_id and str(ad.get("page_id") or (ad.get("snapshot") or {}).get("page_id")) != page_id:
+                continue
+            payload = _meta_public_payload(ad, brand, query or page_id)
+            if payload and (page_id or _meta_name_matches_brand(payload.get("author"), brand)):
+                records[payload["external_id"]] = payload
+    if not records:
+        raise FetchError(f"{reason}; Meta first-page recovery: {last_problem}")
+    return CollectionBatch(list(records.values()), status="partial",
+                           error=f"{reason}; Meta first-page recovery only")
+
+
 def _collect_meta_public_ads(brand: dict) -> list[dict]:
-    result = run_browser_job("meta_ads", brand)
+    try:
+        result = run_browser_job("meta_ads", brand)
+    except BrowserResourceError as exc:
+        return _meta_first_pages(brand, str(exc))
     return CollectionBatch(result["records"], status="partial" if result.get("partial") else "ok",
                            error=result.get("reason", ""))
 
@@ -1867,8 +1914,6 @@ def _collect_meta_public_ads_in_process(brand: dict, *, constrained: bool, timeo
     max_rounds = 20 if constrained else 80
     deadline = time.monotonic() + timeout
     partial_reason = ""
-    page_ids = [str(value) for value in (brand.get("_meta_page_ids") or []) if str(value).isdigit()]
-    searches = [("", page_id) for page_id in page_ids] or [(query, None) for query in brand_queries(brand)[:4]]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
             headless=True,
@@ -1879,18 +1924,10 @@ def _collect_meta_public_ads_in_process(brand: dict, *, constrained: bool, timeo
         context.set_default_timeout(10_000)
         page = context.new_page()
         try:
-            for query, page_id in searches:
+            for query, page_id in _meta_public_searches(brand):
                 if time.monotonic() >= deadline or len(payloads) >= max_ads:
                     partial_reason = "Browser collection budget reached; results are partial"
                     break
-                params = urlencode({
-                    "active_status": "all",
-                    "ad_type": "all",
-                    "country": "ALL",
-                    "media_type": "all",
-                    "search_type": "page" if page_id else "keyword_unordered",
-                    **({"view_all_page_id": page_id} if page_id else {"q": query}),
-                })
                 response_ads: list[dict] = []
                 search_seen: set[str] = set()
 
@@ -1906,7 +1943,7 @@ def _collect_meta_public_ads_in_process(brand: dict, *, constrained: bool, timeo
 
                 page.on("response", on_response)
                 try:
-                    page.goto(f"{_META_PUBLIC_URL}?{params}", wait_until="domcontentloaded", timeout=min(30_000, max(1, int((deadline - time.monotonic()) * 1000))))
+                    page.goto(_meta_public_search_url(query, page_id), wait_until="domcontentloaded", timeout=min(30_000, max(1, int((deadline - time.monotonic()) * 1000))))
                     page.wait_for_timeout(4_500)
                     html = page.content()
                 except Exception:
