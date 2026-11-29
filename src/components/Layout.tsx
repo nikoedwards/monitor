@@ -219,6 +219,12 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   );
 }
 
+// Choose once per document so client-side navigation keeps the same logo.
+const showVineLogo = Math.random() < 0.5;
+const headerLogo = showVineLogo
+  ? "/assets/vine-v.png"
+  : new URL("../assets/shunteng-logo.png", import.meta.url).href;
+
 export function Topbar({ brandId }: { brandId?: string }) {
   const { theme, toggle } = useTheme();
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -229,8 +235,8 @@ export function Topbar({ brandId }: { brandId?: string }) {
     >
       <div className="flex items-center gap-3">
         <NavLink to="/" aria-label="顺藤 · Monitor Hub 首页" className="flex shrink-0 items-center cursor-pointer">
-          <img src={new URL("../assets/shunteng-logo.png", import.meta.url).href} alt="顺藤"
-            className="h-9 w-auto sm:h-10" style={{ filter: theme === "dark" ? "invert(1)" : undefined }} />
+          <img src={headerLogo} alt="顺藤" className={showVineLogo ? "h-11 w-11 sm:h-12 sm:w-12" : "h-9 w-auto sm:h-10"}
+            style={{ filter: !showVineLogo && theme === "dark" ? "invert(1)" : undefined }} />
         </NavLink>
         <BrandSwitcher brandId={brandId} />
       </div>

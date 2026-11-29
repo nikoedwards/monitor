@@ -27,6 +27,7 @@ def access_page(error="", *, return_to_mcp=False):
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
+  <link rel="icon" type="image/png" href="/assets/vine-v.png">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{SITE_TITLE}</title>
   <meta name="description" content="{SITE_DESCRIPTION}">
@@ -71,7 +72,7 @@ def access_page(error="", *, return_to_mcp=False):
         headers={
             "Cache-Control": "no-store",
             "Content-Security-Policy": (
-                "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+                "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; "
                 "base-uri 'none'; frame-ancestors 'none'"
             ),
         },
@@ -86,7 +87,7 @@ class AccessGate(BaseHTTPMiddleware):
 
     async def dispatch(self, request, call_next):
         path = request.scope["path"]
-        if path == "/api/health" and request.method in {"GET", "HEAD"}:
+        if path in {"/api/health", "/assets/vine-v.png", "/favicon.ico"} and request.method in {"GET", "HEAD"}:
             return await call_next(request)
 
         if path == ACCESS_PATH and request.method == "POST":
