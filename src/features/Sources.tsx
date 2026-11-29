@@ -21,12 +21,16 @@ export default function Sources() {
   const brand = brands.find((b) => b.id === brandId);
   const tiers = [1, 2, 3];
 
-  const run = async (sourceId: string) => {
+  const run = async (sourceId: string, lookbackDays?: number) => {
     if (!brandId) return;
     setResult((r) => ({ ...r, [sourceId]: "采集中…" }));
     try {
-      const res = await collect.mutateAsync({ sourceId, brandId });
-      setResult((r) => ({ ...r, [sourceId]: res.status === "ok" ? `新增 ${res.created} 条` : res.error || res.status }));
+      const res = await collect.mutateAsync({ sourceId, brandId, lookbackDays });
+      let message = res.error || res.status;
+      if (res.status === "ok") message = `新增 ${res.created} 条`;
+      if (res.status === "empty") message = "窗口内无匹配内容";
+      if (res.status === "partial") message = `新增 ${res.created} 条，部分采集受限。${res.error || ""}`;
+      setResult((r) => ({ ...r, [sourceId]: message }));
     } catch (e: any) {
       setResult((r) => ({ ...r, [sourceId]: e.message }));
     }
@@ -74,9 +78,16 @@ export default function Sources() {
                       {s.last_collect_at ? `上次：${fmtDateTime(s.last_collect_at)} · 累计 ${s.item_count}` : "尚未采集"}
                       {result[s.id] && <span className="ml-2" style={{ color: "var(--accent)" }}>{result[s.id]}</span>}
                     </div>
-                    <Button size="sm" variant={s.status === "ready" ? "primary" : "secondary"} disabled={s.status !== "ready" || collect.isPending} onClick={() => run(s.id)}>
-                      采集
-                    </Button>
+                    <div className="flex gap-1">
+                      {["instagram_listening", "tiktok_listening"].includes(s.id) && (
+                        <Button size="sm" variant="secondary" disabled={s.status !== "ready" || collect.isPending} onClick={() => run(s.id, 7)}>
+                          补采近 7 天
+                        </Button>
+                      )}
+                      <Button size="sm" variant={s.status === "ready" ? "primary" : "secondary"} disabled={s.status !== "ready" || collect.isPending} onClick={() => run(s.id)}>
+                        采集
+                      </Button>
+                    </div>
                   </div>
                 </Card>
               ))}

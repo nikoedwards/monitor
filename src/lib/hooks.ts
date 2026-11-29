@@ -1226,9 +1226,10 @@ export function useSourceMutations() {
   const qc = useQueryClient();
   return {
     collect: useMutation({
-      mutationFn: ({ sourceId, brandId }: { sourceId: string; brandId: string }) =>
-        api.post<any>(`/api/sources/${sourceId}/collect${qs({ brand_id: brandId })}`),
+      mutationFn: ({ sourceId, brandId, lookbackDays }: { sourceId: string; brandId: string; lookbackDays?: number }) =>
+        api.post<any>(`/api/sources/${sourceId}/collect${qs({ brand_id: brandId, lookback_days: lookbackDays })}`),
       onSuccess: () => {
+        qc.invalidateQueries({ queryKey: ["monitoring-status"] });
         qc.invalidateQueries({ queryKey: ["sources"] });
         qc.invalidateQueries({ queryKey: ["links"] });
         qc.invalidateQueries({ queryKey: ["records"] });
