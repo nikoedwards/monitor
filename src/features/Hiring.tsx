@@ -486,7 +486,7 @@ function PeopleTab({ brandId, onConfigureSources }: { brandId: string; onConfigu
     ? activities.filter((activity) => focusIds.has(activity.profile_id))
     : activities;
   const profileChanges = focusPeople.reduce((sum, employee) => sum + (employee.change_count || 0), 0);
-  const seenDates = focusPeople.map((employee) => employee.last_seen).filter((value): value is string => !!value).sort();
+  const seenDates = focusPeople.map((employee) => employee.last_attempt_at).filter((value): value is string => !!value).sort();
   const latestSeen = seenDates.length ? seenDates[seenDates.length - 1] : undefined;
 
   return (
@@ -495,7 +495,7 @@ function PeopleTab({ brandId, onConfigureSources }: { brandId: string; onConfigu
         <StatCard label="重点人员" value={fmtNum(focusPeople.length)} tone="accent" />
         <StatCard label="员工候选池" value={fmtNum(employees.length)} />
         <StatCard label="个人页变更" value={fmtNum(profileChanges)} />
-        <StatCard label="最近采集" value={latestSeen ? fmtDate(latestSeen) : "—"} />
+        <StatCard label="最近尝试" value={latestSeen ? fmtDate(latestSeen) : "—"} />
       </div>
 
       <Card>
@@ -523,7 +523,7 @@ function PeopleTab({ brandId, onConfigureSources }: { brandId: string; onConfigu
             <table className="w-full text-[13px]">
               <thead>
                 <tr style={{ color: "var(--mute)", borderBottom: "1px solid var(--hairline)" }}>
-                  {["人员", "当前身份", "个人页变化", "公开动态", "最近采集", "采集状态", ""].map((h) => (
+                  {["人员", "当前身份", "个人页变化", "公开动态", "最近尝试", "采集状态", ""].map((h) => (
                     <th key={h} className="text-left font-medium py-2 px-2 whitespace-nowrap">{h}</th>
                   ))}
                 </tr>
@@ -541,16 +541,18 @@ function PeopleTab({ brandId, onConfigureSources }: { brandId: string; onConfigu
                     </td>
                     <td className="py-2 px-2 max-w-[300px]">
                       <div className="truncate">{e.title || e.headline || "—"}</div>
+                      {e.company && <div className="text-[12px]">{e.company}</div>}
                       {e.notes && <div className="text-[11px] truncate mt-0.5" style={{ color: "var(--mute)" }}>{e.notes}</div>}
                     </td>
                     <td className="py-2 px-2">{e.change_count ? <Badge tone="warning">{e.change_count} 次</Badge> : "—"}</td>
                     <td className="py-2 px-2 tabular-nums">{fmtNum(e.activity_count)}</td>
-                    <td className="py-2 px-2 whitespace-nowrap">{e.last_seen ? fmtDateTime(e.last_seen) : "待首次采集"}</td>
+                    <td className="py-2 px-2 whitespace-nowrap">{e.last_attempt_at ? fmtDateTime(e.last_attempt_at) : "待首次采集"}</td>
                     <td className="py-2 px-2">
                       {e.last_status === "ok" || e.last_status === "partial"
                         ? <Badge tone={e.last_status === "ok" ? "positive" : "warning"}>{e.last_status === "ok" ? "正常" : "部分数据"}</Badge>
                         : e.last_status
-                          ? <Badge tone="warning">{e.last_status}</Badge>
+                          ? <div><Badge tone="warning">{e.last_status === "blocked" ? "采集受阻" : "采集失败"}</Badge>
+                            {e.last_error && <div className="text-[11px] mt-1">{e.last_error}</div>}</div>
                           : <span style={{ color: "var(--mute)" }}>未采集</span>}
                     </td>
                     <td className="py-2 px-2 whitespace-nowrap">
@@ -796,9 +798,10 @@ function PersonDetailModal({ profileId, onClose }: { profileId?: string; onClose
         <div className="space-y-4">
           <div>
             <div className="text-[15px] font-medium" style={{ color: "var(--ink)" }}>{profile?.title || profile?.headline || "未识别当前职位"}</div>
+            {profile?.company && <div className="text-[13px]">{profile.company}</div>}
             {profile?.notes && <div className="text-[13px] mt-1" style={{ color: "var(--body)" }}>{profile.notes}</div>}
             <div className="text-[12px] mt-2" style={{ color: "var(--mute)" }}>
-              {profile?.snapshot_count || 0} 个个人页快照 · {profile?.change_count || 0} 次变化 · {profile?.activity_count || 0} 条信号
+              {profile?.snapshot_count || 0} 个个人页快照 · {profile?.change_count || 0} 次变化 · {profile?.activity_count || 0} 条公开动态
             </div>
             {profile?.profile_url && <a href={profile.profile_url} target="_blank" rel="noreferrer" className="text-[12px] mt-1 inline-block" style={{ color: "var(--accent)" }}>打开 LinkedIn 主页</a>}
           </div>
@@ -812,7 +815,7 @@ function PersonDetailModal({ profileId, onClose }: { profileId?: string; onClose
                     <div style={{ color: "var(--mute)" }}>{fmtDate(snapshot.snapshot_date)}</div>
                     {snapshot.changes.map((change: any, index: number) => (
                       <div key={index} style={{ color: "var(--body)" }}>
-                        <span className="font-medium">{change.field === "name" ? "姓名" : change.field === "headline" ? "头衔" : "职位"}</span>：{String(change.from || "—")} → {String(change.to || "—")}
+                        <span className="font-medium">{change.field === "company" ? "公司" : "职位"}</span>：{String(change.from || "—")} → {String(change.to || "—")}
                       </div>
                     ))}
                   </div>
@@ -832,6 +835,7 @@ function PersonDetailModal({ profileId, onClose }: { profileId?: string; onClose
                       <span style={{ color: "var(--mute)" }}>{fmtDateTime(activity.posted_at || activity.created_at)}</span>
                     </div>
                     <div style={{ color: "var(--body)" }}>{activity.text}</div>
+                    {activity.url && <a href={activity.url} target="_blank" rel="noreferrer">查看来源</a>}
                   </div>
                 ))}
               </div>

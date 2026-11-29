@@ -579,6 +579,8 @@ CREATE TABLE IF NOT EXISTS linkedin_profiles (
   monitor INTEGER NOT NULL DEFAULT 1,
   last_activity_at TEXT,
   last_profile_change_at TEXT,
+  company TEXT,
+  last_attempt_at TEXT,
   first_seen TEXT,
   last_seen TEXT,
   last_status TEXT,
@@ -594,6 +596,7 @@ CREATE TABLE IF NOT EXISTS linkedin_profile_snapshots (
   profile_id TEXT NOT NULL,
   brand_id TEXT NOT NULL,
   snapshot_date TEXT NOT NULL,
+  company TEXT,
   name TEXT,
   headline TEXT,
   title TEXT,
@@ -625,6 +628,7 @@ CREATE TABLE IF NOT EXISTS linkedin_activities (
   profile_id TEXT NOT NULL,
   brand_id TEXT NOT NULL,
   external_id TEXT,
+  verified INTEGER NOT NULL DEFAULT 1,
   activity_type TEXT NOT NULL DEFAULT 'post',  -- post | comment | reaction | job_change
   text TEXT,
   url TEXT,
@@ -633,6 +637,12 @@ CREATE TABLE IF NOT EXISTS linkedin_activities (
   created_at TEXT NOT NULL
 );
 
+"""
+
+# Queries across the API and exports use the same accepted evidence.
+SCHEMA += """
+CREATE VIEW IF NOT EXISTS visible_linkedin_activities AS
+SELECT * FROM linkedin_activities WHERE verified = 1;
 """
 
 # Indexes are created after additive migrations so they can reference
@@ -816,6 +826,10 @@ MIGRATIONS = [
     ("publications", "traffic_as_of", "TEXT"),
     ("linkedin_profiles", "source_type", "TEXT NOT NULL DEFAULT 'company'"),
     ("linkedin_profiles", "notes", "TEXT"),
+    ("linkedin_profiles", "company", "TEXT"),
+    ("linkedin_activities", "verified", "INTEGER NOT NULL DEFAULT 1"),
+    ("linkedin_profiles", "last_attempt_at", "TEXT"),
+    ("linkedin_profile_snapshots", "company", "TEXT"),
     ("linkedin_profiles", "last_profile_change_at", "TEXT"),
     ("market_share_snapshots", "app_rating", "REAL"),
     ("mcp_access_keys", "pair_until", "INTEGER"),
@@ -860,6 +874,87 @@ def init_db() -> None:
         conn.execute("BEGIN IMMEDIATE")
         _repair_feedback_context_labels(conn)
         _repair_linkedin_login_postings(conn)
+        _repair_linkedin_people(conn)
+
+
+def _repair_linkedin_people(conn: sqlite3.Connection) -> None:
+    from .connectors.hiring.linkedin import linkedin_login_page
+    from .connectors.hiring.people_evidence import login_identity, page_chrome, post_source, profile_key
+
+    key = "migration.linkedin_people_evidence.v1"
+    if conn.execute("SELECT 1 FROM settings WHERE key = ?", (key,)).fetchone():
+        return
+    for profile in conn.execute("SELECT * FROM linkedin_profiles").fetchall():
+        profile_id = profile["id"]
+        history = conn.execute("SELECT * FROM linkedin_profile_snapshots WHERE profile_id = ? "
+                               "ORDER BY snapshot_date, created_at", (profile_id,)).fetchall()
+        latest = None
+        confirmed = {}
+        for snap in history:
+            try:
+                raw = json.loads(snap["raw_json"] or "{}")
+            except ValueError:
+                raw = {}
+            source = raw.get("final_url") if isinstance(raw, dict) else ""
+            if linkedin_login_page(source or "", snap["name"]) or any(
+                login_identity(snap[field]) for field in ("name", "headline", "title")
+            ):
+                conn.execute("DELETE FROM linkedin_profile_snapshots WHERE id = ?", (snap["id"],))
+                continue
+            changes = []
+            if latest:
+                for field in ("title", "company"):
+                    old, new = latest[field], snap[field]
+                    if old and new and old.casefold() != new.casefold():
+                        changes.append({"field": field, "from": old, "to": new})
+            if changes:
+                confirmed[snap["snapshot_date"]] = changes
+            conn.execute("UPDATE linkedin_profile_snapshots SET changes_json = ? WHERE id = ?",
+                         (json.dumps(changes, ensure_ascii=False), snap["id"]))
+            latest = snap
+
+        seen = set()
+        activities = conn.execute("SELECT * FROM linkedin_activities WHERE profile_id = ? ORDER BY created_at, id",
+                                  (profile_id,)).fetchall()
+        for row in activities:
+            if row["activity_type"] == "profile_change":
+                day = (row["posted_at"] or row["created_at"])[:10]
+                changes = confirmed.get(day)
+                valid = bool(changes and profile_key(row["url"]) and
+                             profile_key(row["url"]) == profile_key(profile["profile_url"]))
+                if valid:
+                    confirmed.pop(day)
+                    labels = {"title": "职位", "company": "公司"}
+                    body = "；".join(f"{labels[c['field']]}：{c['from']} → {c['to']}" for c in changes)
+                    conn.execute("UPDATE linkedin_activities SET text = ?, raw_json = ? WHERE id = ?",
+                                 (body, json.dumps({"changes": changes}, ensure_ascii=False), row["id"]))
+            elif page_chrome(row["text"]):
+                conn.execute("DELETE FROM linkedin_activities WHERE id = ?", (row["id"],))
+                continue
+            else:
+                ext, source = post_source(row["url"])
+                valid = bool(ext and row["text"] and ext not in seen)
+                if valid:
+                    seen.add(ext)
+                    conn.execute("UPDATE linkedin_activities SET external_id = ?, url = ? WHERE id = ?",
+                                 (ext, source, row["id"]))
+            conn.execute("UPDATE linkedin_activities SET verified = ? WHERE id = ?", (int(valid), row["id"]))
+
+        attempt = max(filter(None, [history[-1]["created_at"] if history else None,
+                                    profile["last_seen"] if profile["last_status"] else None]), default=None)
+        conn.execute("UPDATE linkedin_profiles SET last_attempt_at = ?, "
+                     "last_activity_at = (SELECT MAX(created_at) FROM visible_linkedin_activities WHERE profile_id = ?), "
+                     "last_profile_change_at = (SELECT MAX(created_at) FROM visible_linkedin_activities "
+                     "WHERE profile_id = ? AND activity_type = 'profile_change') WHERE id = ?",
+                     (attempt, profile_id, profile_id, profile_id))
+        if any(login_identity(profile[field]) for field in ("name", "headline", "title")):
+            fields = [latest[field] if latest and latest[field] else
+                      (None if login_identity(profile[field]) else profile[field])
+                      for field in ("name", "headline", "title")]
+            conn.execute("UPDATE linkedin_profiles SET name = ?, headline = ?, title = ?, last_seen = ?, "
+                         "last_status = 'blocked', last_error = 'LinkedIn 返回了登录页。' WHERE id = ?",
+                         (*fields, latest["created_at"] if latest else None, profile_id))
+    conn.execute("INSERT INTO settings (key, value, updated_at) VALUES (?, 'done', ?)", (key, utc_now()))
 
 
 def _repair_linkedin_login_postings(conn: sqlite3.Connection) -> None:

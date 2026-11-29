@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -7,7 +8,7 @@ from fastapi import HTTPException
 from server.connectors.hiring.base import ActivityRef, ProfileRef, ProfileSnapshot, RenderResult
 from server.connectors.hiring.linkedin import LinkedInPeopleProvider
 from server.connectors.hiring.runner import _record_activities, discover_linkedin_people_candidates, run_linkedin_people_collection
-from server.db import SCHEMA
+from server.db import SCHEMA, _repair_linkedin_people
 from server.domains.hiring import (
     create_employee,
     employee_history,
@@ -110,15 +111,19 @@ class HiringPeopleTests(unittest.TestCase):
             self.conn,
         )
 
+        provider = _FakePeopleProvider()
         with patch(
             "server.connectors.hiring.runner.pick_people_provider",
-            return_value=_FakePeopleProvider(),
+            return_value=provider,
         ):
             first = run_linkedin_people_collection(self.conn, {"id": "brand-1"})
+            provider.fetch_profile = lambda *_: ProfileSnapshot(name="Ada Example", title="CTO", company="A")
             second = run_linkedin_people_collection(self.conn, {"id": "brand-1"})
+            repeat = run_linkedin_people_collection(self.conn, {"id": "brand-1"})
 
-        self.assertEqual(first["profile_changes"], 1)
-        self.assertEqual(second["profile_changes"], 0)
+        self.assertEqual(first["profile_changes"], 0)
+        self.assertEqual(second["profile_changes"], 1)
+        self.assertEqual(repeat["profile_changes"], 0)
         history = employee_history(profile["id"], self.conn)
         self.assertEqual(len(history["snapshots"]), 1)
         self.assertTrue(history["snapshots"][0]["changes"])
@@ -212,7 +217,7 @@ class HiringPeopleTests(unittest.TestCase):
 
         self.assertEqual(snapshot.name, "Ada Example")
         self.assertEqual(snapshot.title, "VP of AI")
-        self.assertEqual(snapshot.status, "ok")
+        self.assertEqual(snapshot.status, "partial")
 
     def test_linkedin_people_parser_imports_anchor_name(self):
         page = RenderResult(
@@ -274,9 +279,9 @@ class HiringPeopleTests(unittest.TestCase):
             self.conn,
             profile,
             [
-                ActivityRef(text="AI hiring update", url="https://www.linkedin.com/feed/update/1", posted_at="2026-10-26T10:00:00Z"),
-                ActivityRef(text="AI hiring update", url="https://www.linkedin.com/feed/update/2", posted_at="2026-10-27T10:00:00Z"),
-                ActivityRef(text="Quarterly planning", url="https://www.linkedin.com/feed/update/3", posted_at="2026-10-27T11:00:00Z"),
+                ActivityRef(text="AI hiring update", url="https://www.linkedin.com/feed/update/urn:li:activity:1", posted_at="2026-10-26T10:00:00Z"),
+                ActivityRef(text="AI hiring update", url="https://www.linkedin.com/feed/update/urn:li:activity:2", posted_at="2026-10-27T10:00:00Z"),
+                ActivityRef(text="Quarterly planning", url="https://www.linkedin.com/feed/update/urn:li:activity:3", posted_at="2026-10-27T11:00:00Z"),
             ],
         )
         all_items = list_activities("brand-1", conn=self.conn)
@@ -285,7 +290,94 @@ class HiringPeopleTests(unittest.TestCase):
             "brand-1", activity_type="post", start_date="2026-10-27", keyword="ai", conn=self.conn
         )
         self.assertEqual(len(filtered["activities"]), 1)
-        self.assertEqual(filtered["activities"][0]["url"], "https://www.linkedin.com/feed/update/2")
+        self.assertEqual(filtered["activities"][0]["url"], "https://www.linkedin.com/feed/update/urn:li:activity:2")
+
+    def test_public_collection_through_real_provider_and_blocked_retries(self):
+        url = "https://www.linkedin.com/in/ada-example/"
+        profile = create_employee(LinkedInProfileIn(brand_id="brand-1", profile_url=url), self.conn)
+
+        def identity(company):
+            data = {"@graph": [{"@type": "Person", "url": url, "name": "Ada Example",
+                                 "jobTitle": "Director", "worksFor": {"name": company}}]}
+            return RenderResult(html=f'<script type="application/ld+json">{json.dumps(data)}</script>', final_url=url)
+
+        def timeline(text):
+            def card(author, urn):
+                return f'''<article class="feed-shared-update-v2" data-urn="urn:li:activity:{urn}">
+                    <a class="update-components-actor__meta-link" href="/in/{author}/">Author</a>
+                    <div class="update-components-text">{text}</div></article>'''
+            return RenderResult(html=card("ada-example", 123) + card("other", 456) +
+                                "<footer>Bahasa Indonesia (Indonesian)</footer>",
+                                final_url=url + "recent-activity/all/")
+
+        wall = RenderResult(title="Sign Up | LinkedIn", final_url="https://www.linkedin.com/signup")
+        def run(*pages):
+            with patch("server.connectors.hiring.linkedin.render", side_effect=pages) as render:
+                result = run_linkedin_people_collection(self.conn, {"id": "brand-1"})
+                self.assertEqual(render.call_count, len(pages))
+                return result
+
+        run(identity("Alpha"), wall)
+        history = employee_history(profile["id"], self.conn)
+        self.assertEqual(history["profile"]["company"], "Alpha")
+        self.assertEqual(history["profile"]["last_status"], "blocked")
+        self.assertFalse(history["activities"])
+        first = run(identity("Alpha"), timeline("We are hiring."))
+        self.assertEqual((first["profile_changes"], first["activities"]), (0, 1))
+        changed = run(identity("Beta"), timeline("Edited post"))
+        self.assertEqual((changed["profile_changes"], changed["activities"]), (1, 0))
+        run(identity("Gamma"), wall)
+        run(wall)
+        history = employee_history(profile["id"], self.conn)
+        person = history["profile"]
+        self.assertEqual((person["name"], person["title"], person["company"]), ("Ada Example", "Director", "Beta"))
+        self.assertTrue(person["last_attempt_at"])
+        self.assertEqual((person["last_status"], person["activity_count"], person["change_count"]), ("blocked", 1, 1))
+        self.assertEqual({a["url"] for a in history["activities"]}, {url, "https://www.linkedin.com/feed/update/urn:li:activity:123"})
+        self.assertEqual(len(list_activities("brand-1", conn=self.conn)["activities"]), 2)
+
+    def test_cleanup_and_replay_of_historical_auth_wall(self):
+        url = "https://www.linkedin.com/in/ada-example/"
+        person = create_employee(LinkedInProfileIn(brand_id="brand-1", profile_url=url, name="Sign Up"), self.conn)
+        texts = ["By clicking Agree & Join, you agree to the LinkedIn", "Don’t have the app? Get it in the Microsoft Store.",
+                 "Bahasa Indonesia (Indonesian)", "简体中文 (Chinese (Simplified))", "正體中文 (Chinese (Traditional))",
+                 "Password (6+ characters)", "By clicking Continue to join or sign in, you agree to LinkedIn’s",
+                 "LinkedIn is better on the app", "Your California Privacy Choices"]
+        for index, text in enumerate(texts):
+            self.conn.execute("INSERT INTO linkedin_activities(id, profile_id, brand_id, text, url, created_at) "
+                              "VALUES(?, ?, 'brand-1', ?, ?, ?)", (str(index), person["id"], text, url + "recent-activity/all/", utc_now()))
+        self.conn.execute("INSERT INTO linkedin_profile_snapshots(id, profile_id, brand_id, snapshot_date, name, created_at) "
+                          "VALUES('s', ?, 'brand-1', '2026-09-20', 'Sign Up', ?)", (person["id"], utc_now()))
+        _repair_linkedin_people(self.conn)
+        _repair_linkedin_people(self.conn)
+        wall = RenderResult(title="Sign Up | LinkedIn", text="\n".join(texts), final_url=url)
+        with patch("server.connectors.hiring.linkedin.render", return_value=wall) as render:
+            run_linkedin_people_collection(self.conn, {"id": "brand-1"})
+        self.assertEqual(render.call_count, 1)
+        history = employee_history(person["id"], self.conn)
+        self.assertEqual((history["activities"], history["snapshots"], history["profile"]["activity_count"]), ([], [], 0))
+        self.assertFalse(history["profile"]["name"])
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM linkedin_activities").fetchone()[0], 0)
+
+    def test_authored_public_card_requires_its_own_permalink_and_deduplicates_aliases(self):
+        url = "https://www.linkedin.com/in/ada-example/"
+        person = create_employee(LinkedInProfileIn(brand_id="brand-1", profile_url=url), self.conn)
+        card = '''<article class="main-feed-activity-card">
+          <a class="base-main-feed-card__actor-link" href="/in/ada-example/">Ada Example</a>
+          <div class="main-feed-activity-card__commentary">Hiring update
+            <a href="/posts/other_topic-activity-321-link">Another post</a></div>
+          {permalink}</article>'''
+        link = '<a class="main-feed-card__overlay" href="/posts/ada_hiring-activity-123-link?trk=public"></a>'
+        page = RenderResult(html=card.format(permalink="") + card.format(permalink=link),
+                            final_url=url + "recent-activity/all/")
+        with patch("server.connectors.hiring.linkedin.render", return_value=page):
+            activities = LinkedInPeopleProvider().fetch_activities(self.conn, person)
+        self.assertEqual([item.url for item in activities], ["https://www.linkedin.com/posts/ada_hiring-activity-123-link"])
+        self.assertEqual(_record_activities(self.conn, person, activities), 1)
+        alias = ActivityRef(url="https://www.linkedin.com/feed/update/urn:li:activity:123", text="updated")
+        self.assertEqual(_record_activities(self.conn, person, [alias]), 0)
+        _repair_linkedin_people(self.conn)
+        self.assertEqual(employee_history(person["id"], self.conn)["profile"]["activity_count"], 1)
 
 
 if __name__ == "__main__":

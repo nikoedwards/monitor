@@ -481,6 +481,8 @@ export interface HiringStrategicSignals {
 }
 
 export interface LinkedInEmployee {
+  company?: string;
+  last_attempt_at?: string;
   id: string;
   brand_id: string;
   external_id?: string;
@@ -514,6 +516,7 @@ export interface LinkedInEmployeeImportResult {
 }
 
 export interface LinkedInProfileSnapshot {
+  company?: string;
   id: string;
   profile_id: string;
   brand_id: string;

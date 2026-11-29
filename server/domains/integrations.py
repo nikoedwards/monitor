@@ -49,7 +49,7 @@ TABLES = {
     "linkedin_profile_snapshots": "SELECT * FROM linkedin_profile_snapshots ORDER BY snapshot_date DESC",
     "community_post_summaries": "SELECT * FROM community_post_summaries ORDER BY created_at DESC",
     "llm_summary_cache": "SELECT * FROM llm_summary_cache ORDER BY created_at DESC",
-    "linkedin_activities": "SELECT * FROM linkedin_activities ORDER BY created_at DESC",
+    "linkedin_activities": "SELECT * FROM visible_linkedin_activities ORDER BY created_at DESC",
 }
 
 BRAND_FILTERABLE = {

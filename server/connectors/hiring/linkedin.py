@@ -15,6 +15,7 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
 
 from ...util import canonical_url, clean_text, normalize_url
+from .people_evidence import authored_posts, linkedin_path, profile_key, read_identity
 from .base import (
     ActivityRef,
     HiringProvider,
@@ -232,7 +233,7 @@ class LinkedInPeopleProvider(PeopleProvider):
                 continue
             absolute = urljoin(page.final_url or start, href.split("?")[0])
             canon = canonical_url(absolute)
-            if not canon or "/in/" not in canon or canon in seen:
+            if not profile_key(absolute) or canon in seen:
                 continue
             seen.add(canon)
             found.append(
@@ -248,55 +249,33 @@ class LinkedInPeopleProvider(PeopleProvider):
 
     def fetch_profile(self, conn: sqlite3.Connection, profile: dict) -> ProfileSnapshot:
         url = profile.get("profile_url") or ""
-        snap = ProfileSnapshot()
+        if not profile_key(url):
+            return ProfileSnapshot(status="error", error="LinkedIn 个人主页地址无效。")
         page = render(url, self.cookie)
-        blocked_reason = _linkedin_block_reason(page)
-        if blocked_reason:
-            snap.status = "blocked"
-            snap.error = blocked_reason
-            return snap
-        if page.status != "ok":
-            snap.status = "blocked" if not page.html else "partial"
-            snap.error = page.error or "无法读取 LinkedIn 个人页（需登录 Cookie 或被反爬拦截）。"
-            return snap
-
-        raw_title = clean_text(page.meta.get("og:title") or page.title)
-        raw_title = re.sub(r"\s*\|\s*LinkedIn\s*$", "", raw_title, flags=re.I)
-        if " - " in raw_title:
-            snap.name, snap.headline = [clean_text(part) for part in raw_title.split(" - ", 1)]
-        else:
-            snap.name = raw_title
-
-        description = clean_text(page.meta.get("og:description") or page.meta.get("description"))
-        if not snap.headline and description and not description.lower().startswith("view "):
-            snap.headline = description[:300]
-        snap.title = snap.headline
-
-        lowered = (page.text or "").lower()
-        inactive_markers = ("profile not found", "this profile is not available", "找不到该会员", "此个人资料不可用")
-        snap.is_active = not any(marker in lowered for marker in inactive_markers)
-        if not snap.name and not snap.headline:
-            snap.status = "blocked"
-            snap.error = "个人页无有效身份信息，可能被 LinkedIn 风控拦截。"
-        elif not snap.headline:
-            snap.status = "partial"
-        snap.raw = {"final_url": page.final_url, "method": page.method, "provider": self.name}
-        return snap
+        reason = _linkedin_block_reason(page)
+        if reason or page.status != "ok":
+            return ProfileSnapshot(status="blocked" if reason or page.status == "blocked" else "error",
+                                   error=reason or page.error or "无法读取 LinkedIn 个人页。")
+        if profile_key(page.final_url or url) != profile_key(url):
+            return ProfileSnapshot(status="blocked", error="LinkedIn 未返回此人的个人主页。")
+        return read_identity(page, url)
 
     def fetch_activities(self, conn: sqlite3.Connection, profile: dict) -> list[ActivityRef]:
-        base = (profile.get("profile_url") or "").rstrip("/")
-        if not base:
-            return []
-        activity_url = f"{base}/recent-activity/all/"
+        base = profile["profile_url"]
+        activity_url = f"https://www.linkedin.com{linkedin_path(base)}/recent-activity/all/"
         page = render(activity_url, self.cookie)
-        if _linkedin_block_reason(page) or page.status != "ok" or not page.text:
-            return []
-        activities: list[ActivityRef] = []
-        for block in _activity_blocks(page.text):
-            activities.append(ActivityRef(text=block, url=activity_url, activity_type="post"))
-            if len(activities) >= 20:
-                break
-        return activities
+        reason = _linkedin_block_reason(page)
+        if reason or page.status == "blocked":
+            raise PeopleAccessBlocked(reason or page.error or "LinkedIn 动态页限制访问。")
+        if page.status != "ok":
+            raise RuntimeError(page.error or "无法读取 LinkedIn 动态页。")
+        if linkedin_path(page.final_url or activity_url).casefold() != linkedin_path(activity_url).casefold():
+            raise PeopleAccessBlocked("LinkedIn 未返回此人的动态页。")
+        return authored_posts(page.html, base)
+
+
+class PeopleAccessBlocked(Exception):
+    """The requested person's activity page returned an access wall."""
 
 
 def _job_id(url: str) -> str:
@@ -326,16 +305,24 @@ def _profile_slugs(value: str) -> list[str]:
 def _linkedin_block_reason(page) -> str:
     """Return a user-facing reason when LinkedIn served an auth wall."""
     final_path = urlparse(page.final_url or "").path.lower()
-    if any(marker in final_path for marker in _AUTHWALL_PATHS):
+    if linkedin_login_page(page.final_url, page.title) or any(marker in final_path for marker in _AUTHWALL_PATHS):
         return "LinkedIn 页面要求登录或安全验证，请检查登录 Cookie。"
     # Inspect rendered text/title only. The raw HTML contains LinkedIn's
     # generic sign-in strings in scripts and translations even for valid
     # authenticated pages.
-    title = (page.title or "").lower()
+    if page.http_status in (401, 403, 429, 999) or (
+        page.status != "ok" and re.search(r"\b(?:401|403|429|999)\b", page.error or "")
+    ):
+        return "LinkedIn 限制了本次访问。"
+    title = (page.title or page.meta.get("og:title") or "").lower()
     if any(marker in title for marker in ("sign up", "join linkedin", "sign in to linkedin", "登录领英")):
         return "LinkedIn 页面要求登录或安全验证，请检查登录 Cookie。"
     text = (page.text or "").lower()
-    if any(marker in text for marker in _AUTHWALL_MARKERS):
+    has_consent = any(marker in text for marker in (*_AUTHWALL_MARKERS, "by clicking agree & join"))
+    has_content = (profile_key(page.final_url) and (" - " in title or "application/ld+json" in (page.html or ""))) or any(
+        marker in (page.html or "") for marker in ("main-feed-activity-card__commentary", "update-components-text")
+    )
+    if has_consent and not has_content:
         return "LinkedIn 页面要求登录或安全验证，请检查登录 Cookie。"
     return ""
 
@@ -350,15 +337,3 @@ def _extract_jd(text: str) -> str:
         if idx != -1:
             return joined[idx : idx + 4000]
     return joined[:4000]
-
-
-def _activity_blocks(text: str) -> list[str]:
-    """Very rough: keep medium-length text lines as candidate activity items."""
-    out, seen = [], set()
-    for line in (text or "").splitlines():
-        normalized = clean_text(line)
-        key = normalized.lower()
-        if 24 <= len(normalized) <= 400 and key not in seen:
-            seen.add(key)
-            out.append(normalized)
-    return out

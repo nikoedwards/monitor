@@ -43,15 +43,6 @@ from .common import fetch_brand, get_conn, resolve_window
 router = APIRouter(prefix="/api/hiring", tags=["hiring"])
 
 PLATFORM_LABEL = {"boss": "Boss 直聘", "linkedin": "LinkedIn", "linkedin_people": "LinkedIn 企业员工"}
-_AUTHWALL_ACTIVITY_MARKERS = (
-    "by clicking continue to join or sign in",
-    "password (6+ characters)",
-    "linkedin is better on the app",
-    "don't have the app? get it in the microsoft store",
-    "your california privacy choices",
-)
-_AUTHWALL_PROFILE_MARKERS = ("750 million+ members", "manage your professional identity")
-
 # Providers frequently expose the title and JD but leave the department field
 # empty. Keep the labels broad enough for a useful dashboard and deterministic
 # enough to work without an LLM or an extra network request.
@@ -100,11 +91,6 @@ def infer_role_family(title: str | None, department: str | None = None) -> str:
     normalized = re.sub(r"[·|/（）()\[\]【】,:：\-]+", " ", normalized)
     normalized = " ".join(normalized.split()).strip()
     return normalized[:48] or department or "未分类岗位"
-
-
-def _is_authwall_text(value: str | None) -> bool:
-    lowered = (value or "").casefold()
-    return any(marker in lowered for marker in _AUTHWALL_ACTIVITY_MARKERS)
 
 
 def posting_to_dict(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
@@ -162,19 +148,9 @@ def _window_posting_to_dict(posting: dict) -> dict:
 def profile_to_dict(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
     item = dict(row)
     item.pop("raw_json", None)
-    if any(
-        marker in (item.get(key) or "").casefold()
-        for key in ("name", "headline", "title")
-        for marker in _AUTHWALL_PROFILE_MARKERS
-    ):
-        item["name"] = ""
-        item["headline"] = ""
-        item["title"] = ""
-        item["last_status"] = "blocked"
-        item["last_error"] = "LinkedIn 返回了登录页，尚未读取到个人资料。"
     item["monitor"] = bool(item.get("monitor"))
     item["activity_count"] = conn.execute(
-        "SELECT COUNT(*) AS c FROM linkedin_activities WHERE profile_id = ? AND lower(text) NOT LIKE '%by clicking continue to join or sign in%' AND lower(text) NOT LIKE '%password (6+ characters)%' AND lower(text) NOT LIKE '%linkedin is better on the app%' AND lower(text) NOT LIKE '%don''t have the app? get it in the microsoft store%' AND lower(text) NOT LIKE '%your california privacy choices%'",
+        "SELECT COUNT(*) AS c FROM visible_linkedin_activities WHERE profile_id = ? AND activity_type != 'profile_change'",
         (item["id"],)
     ).fetchone()["c"]
     item["snapshot_count"] = conn.execute(
@@ -415,8 +391,9 @@ def _validated_profile_url(value: str) -> tuple[str, str, str]:
         raise HTTPException(status_code=400, detail="请输入有效的 LinkedIn 个人主页 URL。") from exc
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
-    if not (host == "linkedin.com" or host.endswith(".linkedin.com")) or "/in/" not in parsed.path.lower():
+    if not (host == "linkedin.com" or host.endswith(".linkedin.com")) or not re.fullmatch(r"/in/[^/]+/?", parsed.path, re.I):
         raise HTTPException(status_code=400, detail="重点人员目前仅支持 LinkedIn /in/ 个人主页 URL。")
+    url = parsed._replace(query="", fragment="").geturl()
     canon = canonical_url(url)
     slug = parsed.path.strip("/").split("/")[-1]
     return url, canon, slug
@@ -504,7 +481,7 @@ def employee_history(profile_id: str, conn: sqlite3.Connection = Depends(get_con
         (profile_id,),
     ).fetchall()
     activities = conn.execute(
-        "SELECT * FROM linkedin_activities WHERE profile_id = ? ORDER BY COALESCE(posted_at, created_at) DESC LIMIT 100",
+        "SELECT * FROM visible_linkedin_activities WHERE profile_id = ? ORDER BY COALESCE(posted_at, created_at) DESC LIMIT 100",
         (profile_id,),
     ).fetchall()
     activity_items = []
@@ -568,8 +545,8 @@ def list_activities(
     rows = conn.execute(
         f"""
         SELECT a.*, p.name AS profile_name, p.title AS profile_title, p.profile_url
-        FROM linkedin_activities a
-        LEFT JOIN linkedin_profiles p ON p.id = a.profile_id
+        FROM visible_linkedin_activities a
+        JOIN linkedin_profiles p ON p.id = a.profile_id AND p.brand_id = a.brand_id
         WHERE {where}
         ORDER BY COALESCE(a.posted_at, a.created_at) DESC
         LIMIT ?
@@ -579,8 +556,6 @@ def list_activities(
     activities = []
     for r in rows:
         item = dict(r)
-        if _is_authwall_text(item.get("text")):
-            continue
         item.pop("raw_json", None)
         activities.append(item)
     return {"activities": activities}

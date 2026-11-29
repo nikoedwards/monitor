@@ -34,6 +34,7 @@ class RenderResult:
     status: str = "ok"          # ok | blocked | error
     method: str = ""            # playwright | http
     error: str = ""
+    http_status: int | None = None
 
 
 def _cookies_for(cookie_header: str, url: str) -> list[dict]:
@@ -90,7 +91,8 @@ def _render_playwright(url: str, cookie_header: str, wait_ms: int, scroll: bool 
                 except Exception:
                     pass
             page = context.new_page()
-            page.goto(url, wait_until="domcontentloaded", timeout=20000)
+            response = page.goto(url, wait_until="domcontentloaded", timeout=20000)
+            result.http_status = response.status if response else None
             if wait_ms:
                 page.wait_for_timeout(wait_ms)
             if scroll:
@@ -257,6 +259,7 @@ class ProfileSnapshot:
     status: str = "ok"          # ok | partial | blocked | error
     error: str = ""
     raw: dict = field(default_factory=dict)
+    company: str = ""
 
     def fingerprint_fields(self) -> dict:
         return {

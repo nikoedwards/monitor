@@ -16,6 +16,8 @@ from urllib.parse import urlparse
 
 from ...util import canonical_url, clean_text, new_id, today, utc_now
 from . import pick_people_provider, pick_provider
+from .linkedin import PeopleAccessBlocked
+from .people_evidence import page_chrome, post_source
 from .base import JobRef, JobSnapshot, ProfileRef, ProfileSnapshot
 from .boss import _LOGIN_MARKERS as _BOSS_LOGIN_MARKERS
 from .boss import _LOGIN_PATH_MARKERS as _BOSS_LOGIN_PATH_MARKERS
@@ -626,9 +628,9 @@ def _upsert_profile(conn: sqlite3.Connection, link: dict, ref: ProfileRef) -> st
         conn.execute(
             """
             UPDATE linkedin_profiles
-            SET name = COALESCE(NULLIF(?, ''), name),
-                headline = COALESCE(NULLIF(?, ''), headline),
-                title = COALESCE(NULLIF(?, ''), title),
+            SET name = COALESCE(NULLIF(name, ''), ?),
+                headline = COALESCE(NULLIF(headline, ''), ?),
+                title = COALESCE(NULLIF(title, ''), ?),
                 profile_url = COALESCE(NULLIF(?, ''), profile_url),
                 avatar_url = COALESCE(NULLIF(?, ''), avatar_url),
                 status = 'active',
@@ -658,35 +660,32 @@ def _upsert_profile(conn: sqlite3.Connection, link: dict, ref: ProfileRef) -> st
     return profile_id
 
 
-def _profile_snapshot_to_dict(snap: ProfileSnapshot, profile: dict) -> dict:
-    return {
-        "name": clean_text(snap.name) or profile.get("name") or "",
-        "headline": clean_text(snap.headline) or profile.get("headline") or "",
-        "title": clean_text(snap.title) or profile.get("title") or "",
-    }
-
-
 def _record_profile_snapshot(conn: sqlite3.Connection, profile: dict, snap: ProfileSnapshot) -> dict:
     now = utc_now()
     day = today()
+    updated = conn.execute(
+        "UPDATE linkedin_profiles SET last_status = ?, last_error = ?, last_attempt_at = ?, updated_at = ? "
+        "WHERE id = ? AND monitor = 1 AND status = 'active'",
+        (snap.status, snap.error, now, now, profile["id"]),
+    )
+    if not updated.rowcount:
+        return {"changed": False, "status": "skipped"}
     if snap.status in ("blocked", "error"):
-        conn.execute(
-            "UPDATE linkedin_profiles SET last_status = ?, last_error = ?, updated_at = ? WHERE id = ?",
-            (snap.status, snap.error, now, profile["id"]),
-        )
         return {"changed": False, "status": snap.status}
 
-    current = _profile_snapshot_to_dict(snap, profile)
     previous_row = conn.execute(
         "SELECT * FROM linkedin_profile_snapshots WHERE profile_id = ? ORDER BY snapshot_date DESC, created_at DESC LIMIT 1",
         (profile["id"],),
     ).fetchone()
-    previous = (
-        {key: previous_row[key] or "" for key in ("name", "headline", "title")}
-        if previous_row
-        else {key: profile.get(key) or "" for key in ("name", "headline", "title")}
-    )
-    changes = _diff_fingerprint(previous, current) if any(previous.values()) else []
+    fields = ("name", "headline", "title", "company")
+    observed = {key: clean_text(getattr(snap, key)) for key in fields}
+    previous = dict(previous_row) if previous_row else {}
+    current = {key: observed[key] or previous.get(key) or "" for key in fields}
+    changes = [
+        {"field": key, "from": previous[key], "to": observed[key]}
+        for key in ("title", "company")
+        if previous.get(key) and observed[key] and previous[key].casefold() != observed[key].casefold()
+    ]
     earlier_today_changes = (
         json.loads(previous_row["changes_json"] or "[]")
         if previous_row and previous_row["snapshot_date"] == day
@@ -701,12 +700,12 @@ def _record_profile_snapshot(conn: sqlite3.Connection, profile: dict, snap: Prof
     conn.execute(
         """
         INSERT INTO linkedin_profile_snapshots (id, profile_id, brand_id, snapshot_date,
-            name, headline, title, status, changes_json, raw_json, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            name, headline, title, company, status, changes_json, raw_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             new_id(), profile["id"], profile["brand_id"], day,
-            current["name"], current["headline"], current["title"],
+            current["name"], current["headline"], current["title"], current["company"],
             "active" if snap.is_active is not False else "inactive",
             json.dumps(snapshot_changes, ensure_ascii=False), json.dumps(snap.raw, ensure_ascii=False), now,
         ),
@@ -714,20 +713,21 @@ def _record_profile_snapshot(conn: sqlite3.Connection, profile: dict, snap: Prof
     conn.execute(
         """
         UPDATE linkedin_profiles
-        SET name = ?, headline = ?, title = ?, status = ?, last_seen = ?,
+        SET name = COALESCE(NULLIF(?, ''), name), headline = COALESCE(NULLIF(?, ''), headline),
+            title = COALESCE(NULLIF(?, ''), title), company = COALESCE(NULLIF(?, ''), company), status = ?, last_seen = ?,
             last_status = ?, last_error = ?,
             last_profile_change_at = CASE WHEN ? THEN ? ELSE last_profile_change_at END,
             updated_at = ?
         WHERE id = ?
         """,
         (
-            current["name"], current["headline"], current["title"],
+            current["name"], current["headline"], current["title"], current["company"],
             "inactive" if snap.is_active is False else "active", now,
             snap.status, snap.error, int(bool(changes)), now, now, profile["id"],
         ),
     )
     if changes:
-        labels = {"name": "姓名", "headline": "头衔", "title": "职位"}
+        labels = {"company": "公司", "title": "职位"}
         text = "；".join(
             f"{labels.get(change['field'], change['field'])}：{change.get('from') or '—'} → {change.get('to') or '—'}"
             for change in changes
@@ -762,30 +762,11 @@ def _record_activities(conn: sqlite3.Connection, profile: dict, activities: list
     added = 0
     for act in activities:
         text = clean_text(act.text)
-        if not text:
+        ext, source = post_source(act.url)
+        if not ext or not text or page_chrome(text):
             continue
-        # LinkedIn auth-wall copy is page chrome, not a person's activity.
-        # Keep it out of the Feed even if a renderer returns a 200 response.
-        lowered = text.casefold()
-        if any(
-            marker in lowered
-            for marker in (
-                "by clicking continue to join or sign in",
-                "password (6+ characters)",
-                "linkedin is better on the app",
-                "don't have the app? get it in the microsoft store",
-                "your california privacy choices",
-            )
-        ):
-            continue
-        # Rendered activity pages do not always expose LinkedIn's internal
-        # activity id. Include stable event fields so different posts with
-        # identical text are retained while repeated daily crawls deduplicate.
-        ext = (act.external_id or "").strip() or _jd_hash(
-            "|".join((profile["id"], act.activity_type or "post", act.posted_at or "", act.url or "", text))
-        )[:32]
         dup = conn.execute(
-            "SELECT 1 FROM linkedin_activities WHERE profile_id = ? AND external_id = ? LIMIT 1",
+            "SELECT 1 FROM linkedin_activities WHERE profile_id = ? AND external_id = ? AND verified = 1 LIMIT 1",
             (profile["id"], ext),
         ).fetchone()
         if dup:
@@ -798,12 +779,12 @@ def _record_activities(conn: sqlite3.Connection, profile: dict, activities: list
             """,
             (
                 new_id(), profile["id"], profile["brand_id"], ext, act.activity_type or "post",
-                text[:2000], act.url, act.posted_at or None,
+                text[:2000], source, act.posted_at or None,
                 json.dumps(act.raw, ensure_ascii=False), now,
             ),
         )
         added += 1
-    if activities:
+    if added:
         conn.execute(
             "UPDATE linkedin_profiles SET last_activity_at = ?, last_seen = ?, updated_at = ? WHERE id = ?",
             (now, now, now, profile["id"]),
@@ -885,32 +866,53 @@ def run_linkedin_people_collection(conn: sqlite3.Connection, brand: dict, link_i
     }
 
     provider = pick_people_provider("linkedin", conn)
-    if provider is not None and (getattr(provider, "cookie", None) is None or str(getattr(provider, "cookie", "")).strip()):
+    if provider is not None:
         profiles = conn.execute(
-            f"""
+            """
             SELECT * FROM linkedin_profiles
             WHERE brand_id = ? AND status = 'active' AND monitor = 1
-            ORDER BY last_activity_at IS NULL, last_seen DESC LIMIT 300
+            ORDER BY COALESCE(last_attempt_at, ''), id LIMIT 300
             """,
             (brand["id"],),
         ).fetchall()
         for row in profiles:
             profile = dict(row)
+            activities = []
+            identity = None
             try:
                 snapshot = provider.fetch_profile(conn, profile)
-                profile_result = _record_profile_snapshot(conn, profile, snapshot)
-                if profile_result["changed"]:
-                    summary["profile_changes"] += 1
-                if snapshot.status in ("error", "blocked"):
-                    summary["errors"] += 1
-                activities = provider.fetch_activities(conn, profile)
-            except Exception as exc:  # noqa: BLE001
-                conn.execute(
-                    "UPDATE linkedin_profiles SET last_status = 'error', last_error = ?, updated_at = ? WHERE id = ?",
-                    (str(exc)[:300], utc_now(), profile["id"]),
-                )
+                if snapshot.status not in ("blocked", "error"):
+                    identity = snapshot
+                    activities = provider.fetch_activities(conn, profile)
+            except PeopleAccessBlocked as exc:
+                snapshot = ProfileSnapshot(status="blocked", error=str(exc))
+            except Exception as exc:
+                snapshot = ProfileSnapshot(status="error", error=str(exc)[:300])
+
+            # Network requests finish before taking a write lock. Roll back the
+            # whole person's attempt if either the snapshot or post write fails.
+            conn.execute("SAVEPOINT collect_person")
+            try:
+                result = _record_profile_snapshot(conn, profile, snapshot)
+                if result["status"] == "skipped":
+                    continue
+                if identity and snapshot is not identity:
+                    baseline = conn.execute("SELECT 1 FROM linkedin_profile_snapshots WHERE profile_id = ? LIMIT 1",
+                                            (profile["id"],)).fetchone()
+                    if not baseline:
+                        _record_profile_snapshot(conn, profile, identity)
+                        conn.execute("UPDATE linkedin_profiles SET last_status = ?, last_error = ? WHERE id = ?",
+                                     (snapshot.status, snapshot.error, profile["id"]))
+                added = _record_activities(conn, profile, activities)
+            except Exception:
+                conn.execute("ROLLBACK TO collect_person")
+                raise
+            finally:
+                conn.execute("RELEASE collect_person")
+            summary["profile_changes"] += int(result["changed"])
+            summary["activities"] += added
+            if snapshot.status in ("blocked", "error"):
                 summary["errors"] += 1
-                continue
-            summary["activities"] += _record_activities(conn, profile, activities)
+                summary["error_messages"].append(snapshot.error)
 
     return summary

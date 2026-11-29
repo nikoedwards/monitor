@@ -137,7 +137,7 @@ def _run_due_hiring() -> None:
                 """
                 SELECT 1 FROM linkedin_profiles
                 WHERE brand_id = ? AND monitor = 1 AND status = 'active'
-                  AND (last_seen IS NULL OR substr(last_seen, 1, 10) < ?)
+                  AND (last_attempt_at IS NULL OR substr(last_attempt_at, 1, 10) < ?)
                 LIMIT 1
                 """,
                 (brand["id"], today()),
