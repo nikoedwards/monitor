@@ -228,7 +228,7 @@ export default function Creators() {
       {empty ? (
         <EmptyState
           title={selectedProduct ? `${selectedProduct.name} 暂无红人数据` : "红人达人板块暂无数据"}
-          hint={selectedProduct ? "先同步品牌数据；若已有内容仍未命中，请在产品备注中补充别名、型号或常用 Hashtag。" : "Instagram / TikTok 的完整关键词和 Hashtag 自动发现需要配置聚合器 Token；X 需要 X Bearer Token。未配置时只会运行有限的公开主页 fallback。"}
+          hint={selectedProduct ? "先同步品牌数据；若已有内容仍未命中，请在产品备注中补充别名、型号或常用 Hashtag。" : "Instagram 和 TikTok 可从公开索引发现原帖，并补充读取已知主页。X 近期搜索需要具有相应权限的 Bearer Token。"}
           action={<Button variant="primary" onClick={runSync} disabled={sync.isPending}>{sync.isPending ? "采集中…" : "立即同步"}</Button>}
         />
       ) : (

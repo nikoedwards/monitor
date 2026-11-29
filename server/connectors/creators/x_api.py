@@ -73,6 +73,15 @@ class XApiCreatorProvider(CreatorProvider):
                 data = self._search(query, start_time=start)
                 successful_queries += 1
             except FetchError as exc:
+                message = str(exc)
+                for code, status, detail in (
+                    ("429", "rate_limited", "X 近期搜索已达到请求频率限制。"),
+                    ("401", "needs_credential", "X 拒绝了当前 Bearer Token，请在系统设置中更新。"),
+                    ("403", "permission_denied", "当前 X 凭据缺少近期帖子搜索权限。"),
+                    ("402", "payment_required", "X 近期搜索接口需要可用额度。"),
+                ):
+                    if f"HTTP Error {code}" in message:
+                        return CollectionBatch(recent_creator_posts(list(posts.values()), brand), status=status, error=detail)
                 failures.append(str(exc)[:240])
                 continue
             includes = data.get("includes") if isinstance(data, dict) else {}

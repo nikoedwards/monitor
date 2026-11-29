@@ -167,6 +167,8 @@ class ThirdPartyCreatorProvider(CreatorProvider):
                 else:
                     found = self._tiktok_posts(query, period)
             except (FetchError, ValueError) as exc:
+                if "HTTP Error 429" in str(exc):
+                    return CollectionBatch(posts.values(), status="rate_limited", error="关键词聚合器已达到请求频率限制。")
                 failures.append(str(exc).replace(quote_plus(self.token), "***").replace(self.token, "***")[:240])
                 continue
             for post in recent_creator_posts(found, brand):

@@ -75,7 +75,7 @@ def linkedin_public_posts(handle: str, website: str = "") -> PublicPosts:
     return PublicPosts(posts.values(), "范围：公司公开主页展示的动态。")
 
 
-def _index_destinations(links: list[str]) -> dict[str, str]:
+def _index_destinations(links: list[str], *, report_rate_limit: bool = False) -> dict[str, str]:
     """Follow only publisher links offered by the public RSS reader."""
     requests = []
     targets = {}
@@ -89,6 +89,8 @@ def _index_destinations(links: list[str]) -> dict[str, str]:
             html = fetch_text(link, timeout=8)
         except FetchError as exc:
             if getattr(exc.__cause__, "code", None) == 429:
+                if report_rate_limit:
+                    raise
                 break
             continue
         signature = re.search(r'data-n-a-sg="([^"]+)"', html)
@@ -117,7 +119,10 @@ def _index_destinations(links: list[str]) -> dict[str, str]:
                 index = str(row[6])
                 if index.isdecimal() and int(index) < len(links) and result[:1] == ["garturlres"] and isinstance(result[1], str):
                     targets[links[int(index)]] = result[1]
-    except (FetchError, ValueError, IndexError, TypeError):
+    except FetchError as exc:
+        if report_rate_limit and getattr(exc.__cause__, "code", None) == 429:
+            raise
+    except (ValueError, IndexError, TypeError):
         pass
     return targets
 

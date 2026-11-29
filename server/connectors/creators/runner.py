@@ -150,6 +150,11 @@ def _collect_platform(conn: sqlite3.Connection, brand: dict, platform: str) -> l
     # catalog products instead of letting a long brand-keyword list crowd them out.
     base_queries = brand_queries(brand)[:4]
     product_queries = creator_product_queries(conn, brand.get("id") or "", limit=4)
+    products = load_product_signals(conn, brand.get("id") or "")
+    if platform != "youtube":
+        aliases = [signal["value"] for product in products for signal in product["signals"]
+                   if signal["kind"] == "alias"]
+        base_queries = [brand.get("name") or "", *base_queries, *aliases[:2]]
     base_queries.extend(query for query in product_queries if query.strip().lower() not in {item.strip().lower() for item in base_queries})
     queries: list[str] = []
     seen: set[str] = set()
@@ -181,7 +186,6 @@ def _collect_platform(conn: sqlite3.Connection, brand: dict, platform: str) -> l
         return []
     posts = provider.collect(conn, brand, queries)
     signals = brand_signals(brand)
-    products = load_product_signals(conn, brand.get("id") or "")
     source_id = PLATFORM_SOURCE.get(platform, platform)
     payloads = CollectionBatch(status=getattr(posts, "status", "ok"), error=getattr(posts, "error", ""))
     for post in posts:

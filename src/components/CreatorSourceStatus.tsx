@@ -13,6 +13,11 @@ const STATUS_LABELS: Record<string, string> = {
   empty: "窗口内无匹配内容",
   error: "失败",
   partial: "采集受限",
+  profile_only: "仅获取主页",
+  index_limited: "已采集部分索引结果",
+  rate_limited: "平台限流",
+  permission_denied: "缺少搜索权限",
+  payment_required: "需补充额度",
   needs_credential: "需配置",
   skipped: "跳过",
 };

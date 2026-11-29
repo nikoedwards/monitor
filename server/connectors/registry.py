@@ -92,13 +92,13 @@ REGISTRY: list[ConnectorSpec] = [
     ConnectorSpec(
         id="instagram_listening", name="Instagram 红人关键词发现", category="creators", dimension="marketing",
         tier=1, vendor="Ensemble Data / Public Web", sync_mode="scheduled", cadence="daily",
-        notes="配置 Ensemble Data 后按关键词发现账号并读取公开帖子。也支持从监控链接、候选账号和公开搜索读取主页。",
+        notes="按关键词检索公开索引并核对 Instagram 原帖，同时读取已知主页。配置 Ensemble Data 可补充匹配账号的帖子。",
         collect=creator_runner.collect_instagram,
     ),
     ConnectorSpec(
         id="tiktok_listening", name="TikTok 红人关键词发现", category="creators", dimension="marketing",
-        tier=1, vendor="Bing / yt-dlp", sync_mode="scheduled", cadence="daily",
-        notes="配置 Ensemble Data 后按关键词搜索视频。无 Token 时从已配置或公开搜索发现的主页读取公开视频。",
+        tier=1, vendor="Ensemble Data / Public Web", sync_mode="scheduled", cadence="daily",
+        notes="配置 Ensemble Data 后按关键词搜索视频。无 Token 时检索公开索引并核对 TikTok 原帖，同时读取已知主页。",
         collect=creator_runner.collect_tiktok,
     ),
     ConnectorSpec(

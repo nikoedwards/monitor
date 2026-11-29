@@ -186,7 +186,10 @@ class PublicSearchCreatorProvider(CreatorProvider):
                 seen_profiles.add(profile)
                 if len(candidates) >= _MAX_CANDIDATES:
                     break
-        for query in [str(q).strip() for q in queries[:_MAX_QUERIES] if str(q).strip()]:
+        # Verified keyword permalinks already provide discovery. Still collect
+        # all configured and manually imported profiles above.
+        profile_queries = [] if brand.get("_verified_creator_index") else queries[:_MAX_QUERIES]
+        for query in [str(q).strip() for q in profile_queries if str(q).strip()]:
             if len(candidates) >= _MAX_CANDIDATES:
                 break
             try:
@@ -210,6 +213,8 @@ class PublicSearchCreatorProvider(CreatorProvider):
                 f"Bing {self.platform} 关键词发现失败：{discovery_failures[0]}"
             )
         if not candidates:
+            if brand.get("_verified_creator_index"):
+                return []
             return CollectionBatch(status="partial", error="未找到可读取的公开主页。请添加品牌监控主页，或在设置中配置 Ensemble Data Token。")
 
         profile_failures: list[str] = []

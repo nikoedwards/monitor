@@ -30,6 +30,7 @@ export default function Sources() {
       if (res.status === "ok") message = `新增 ${res.created} 条`;
       if (res.status === "empty") message = "窗口内无匹配内容";
       if (res.status === "partial") message = `新增 ${res.created} 条，部分采集受限。${res.error || ""}`;
+      if (["profile_only", "index_limited", "rate_limited"].includes(res.status)) message = `新增 ${res.created} 条。${res.error || ""}`;
       setResult((r) => ({ ...r, [sourceId]: message }));
     } catch (e: any) {
       setResult((r) => ({ ...r, [sourceId]: e.message }));
@@ -79,7 +80,7 @@ export default function Sources() {
                       {result[s.id] && <span className="ml-2" style={{ color: "var(--accent)" }}>{result[s.id]}</span>}
                     </div>
                     <div className="flex gap-1">
-                      {["instagram_listening", "tiktok_listening"].includes(s.id) && (
+                      {["instagram_listening", "tiktok_listening", "x_search"].includes(s.id) && (
                         <Button size="sm" variant="secondary" disabled={s.status !== "ready" || collect.isPending} onClick={() => run(s.id, 7)}>
                           补采近 7 天
                         </Button>
