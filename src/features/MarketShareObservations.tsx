@@ -12,10 +12,14 @@ import { useTimeRange, type TimeRange } from "../lib/timeRange";
 const BRAND_METRICS: ReadonlyArray<{ key: BrandMetric; label: string }> = [
   { key: "app_store_ratings", label: "App Store 评分数" },
   { key: "google_play_ratings", label: "Google Play 全球评分数" },
+  { key: "google_play_installs", label: "Google Play 全球累计安装数" },
+  { key: "downloads_lower_bound", label: "Google Play 全球下载量下限" },
   { key: "app_downloads", label: "实采下载 / 安装量" },
 ];
 const APP_METRICS: ReadonlyArray<{ key: AppMetric; label: string }> = [
   { key: "rating_count", label: "累计评分数" },
+  { key: "google_play_installs", label: "Google Play 全球累计安装数" },
+  { key: "downloads_lower_bound", label: "Google Play 全球下载量下限" },
   { key: "downloads", label: "实采下载 / 安装量" },
 ];
 const AXIS_STYLE = { fontSize: 11, fill: "var(--mute)" };
@@ -30,6 +34,10 @@ function countryLabel(code: string) {
 
 function numberText(value?: number | null) {
   return value == null ? "—" : numberFormat.format(value);
+}
+
+function metricText(key: BrandMetric | AppMetric, value?: number | null) {
+  return key === "downloads_lower_bound" && value != null ? `${numberText(value)}+` : numberText(value);
 }
 
 function observationDomain([min, max]: readonly [number, number]): [number, number] {
@@ -149,6 +157,7 @@ export function MarketShareBreakdown({ brandIds, country, range, result }: {
   const brands = result?.brands ?? query.data?.brands ?? [];
   const weights = result?.model.active_weights;
   const metrics = BRAND_METRICS.filter(({ key }) => {
+    if (key === "downloads_lower_bound" || key === "google_play_installs") return country === "all" && query.data?.brands.some((brand) => brand.metrics[key] != null);
     if (key === "google_play_ratings") return country === "all";
     if (key === "app_downloads") return Boolean(weights?.app || query.data?.brands.some((brand) => brand.metrics[key] != null));
     return true;
@@ -180,7 +189,7 @@ export function MarketShareBreakdown({ brandIds, country, range, result }: {
                   {brand.name} <ChevronRight size={14} />
                 </Link>,
                 share != null ? <span className="font-semibold" style={{ color: "var(--accent)" }}>{share.toFixed(2)}%</span> : entry ? "缺数据" : "—",
-                ...metrics.map(({ key }) => numberText(raw?.[key])),
+                ...metrics.map(({ key }) => metricText(key, raw?.[key])),
                 ...components.map(({ key }) => entry && entry.signals[key] > 0 ? `${entry.signal_shares[key].toFixed(1)}%` : "—"),
               ],
             };
@@ -206,7 +215,7 @@ export function MarketShareDetail({ view }: { view: "brand" | "apps" }) {
   const appFilter = new URLSearchParams(filter);
   if (activeBrand) appFilter.set("brand", activeBrand);
   const daily = brand?.daily ?? [];
-  const brandMetrics = BRAND_METRICS.filter(({ key }) => key !== "app_downloads" || daily.some(({ metrics }) => metrics[key] != null));
+  const brandMetrics = BRAND_METRICS.filter(({ key }) => !["app_downloads", "downloads_lower_bound", "google_play_installs"].includes(key) || daily.some(({ metrics }) => metrics[key] != null));
 
   return (
     <div className="space-y-5">
@@ -247,7 +256,7 @@ export function MarketShareDetail({ view }: { view: "brand" | "apps" }) {
               headers={["日期", ...brandMetrics.map(({ label }) => label)]}
               rows={daily.map(({ date, metrics }) => ({
                 key: date,
-                values: [date, ...brandMetrics.map(({ key }) => numberText(metrics[key]))],
+                values: [date, ...brandMetrics.map(({ key }) => metricText(key, metrics[key]))],
               }))}
             /> : <EmptyState title="所选期间暂无采集记录" hint="可调整日期或地区查看已有记录。" />}
           </Card>
@@ -283,7 +292,7 @@ function AppObservations({ apps }: { apps: NonNullable<BrandObservations["apps"]
                 <div className="text-[12px] break-all" style={{ color: "var(--mute)" }}>{item.app_id}</div>
               </div>,
               appScope(item),
-              ...latestMetrics.map(({ key }) => numberText(item[key])),
+              ...latestMetrics.map(({ key }) => metricText(key, item[key])),
               item.date,
               sourceLink(item),
             ],
@@ -302,7 +311,7 @@ function AppObservations({ apps }: { apps: NonNullable<BrandObservations["apps"]
           headers={["采集日期", ...historyMetrics.map(({ label }) => label), "来源"]}
           rows={app.daily.map((point) => ({
             key: point.date,
-            values: [point.date, ...historyMetrics.map(({ key }) => numberText(point[key])), sourceLink(point)],
+            values: [point.date, ...historyMetrics.map(({ key }) => metricText(key, point[key])), sourceLink(point)],
           }))}
         />
       </Card>

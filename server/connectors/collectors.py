@@ -18,6 +18,7 @@ from ..records import cleanup_google_ad_mismatches, cleanup_meta_ad_mismatches
 from ..relevance import google_news_match_evidence, query_match_evidence, reddit_post_id, search_query_parts
 from ..util import (
     clean_text,
+    extract_visible_text,
     host_key,
     html_fragment_to_text,
     parse_rss_datetime,
@@ -815,6 +816,35 @@ def _google_play_json_ld(html: str) -> dict:
     return {}
 
 
+def _google_play_download_bucket(html: str) -> tuple[str, int] | None:
+    # The collector requests hl=en even when the storefront country changes.
+    text = extract_visible_text(html)
+    match = re.search(r"^((\d+(?:,\d{3})*)([KMB]?)\+)\nDownloads$", text, re.MULTILINE)
+    if not match:
+        return None
+    label, count, suffix = match.groups()
+    multiplier = {"": 1, "K": 1000, "M": 1000000, "B": 1000000000}[suffix]
+    return label, int(count.replace(",", "")) * multiplier
+
+
+def _google_play_install_count(html: str, app_id: str, visible_floor: int) -> int | None:
+    # Play's own app detail block also includes suggested apps. Only accept
+    # the primary package's count when its bucket agrees with the visible page.
+    match = re.search(r"AF_initDataCallback\(\{\s*key:\s*'ds:5',\s*hash:\s*'[^']*',\s*data:\s*", html)
+    if not match:
+        return None
+    try:
+        data, _ = json.JSONDecoder().raw_decode(html, match.end())
+        app = data[1][2]
+        package = app[77][0]
+        _, floor, count, *_ = app[13]
+    except (ValueError, IndexError, TypeError, KeyError):
+        return None
+    if package == app_id and type(floor) is int and floor == visible_floor and type(count) is int and floor <= count <= 2**53 - 1:
+        return count
+    return None
+
+
 def _google_play_detail(brand: dict, app_id: str, country: str, *, link_id: str | None = None, product_id: str | None = None, discovery: str = "public_jsonld") -> dict | None:
     html = fetch_text(_google_play_storefront_url(app_id, country), timeout=20)
     detail = _google_play_json_ld(html)
@@ -824,8 +854,20 @@ def _google_play_detail(brand: dict, app_id: str, country: str, *, link_id: str 
     except (TypeError, ValueError):
         rating = None
     rating_count = _observed_rating_count(rating_data.get("ratingCount"))
-    if not app_id or rating_count is None:
+    bucket = _google_play_download_bucket(html) if detail.get("name") else None
+    if not app_id or (rating_count is None and bucket is None):
         return None
+    metrics = {}
+    fields = []
+    if rating_count is not None:
+        metrics.update(rating=rating, rating_count=rating_count, rating_count_observed=True)
+        fields.append(f"累计评分 {rating_count}")
+    if bucket is not None:
+        label, lower_bound = bucket
+        metrics["downloads_lower_bound"] = lower_bound
+        count = _google_play_install_count(html, app_id, lower_bound)
+        metrics["google_play_installs"] = count
+        fields.append(f"全球累计安装 {count:,}（{label}）" if count is not None else f"全球下载量 {label}")
     name = clean_text(detail.get("name")) or brand.get("name") or app_id
     author = detail.get("author") if isinstance(detail.get("author"), dict) else {}
     developer = clean_text(author.get("name")) if isinstance(author, dict) else ""
@@ -843,17 +885,16 @@ def _google_play_detail(brand: dict, app_id: str, country: str, *, link_id: str 
         "channel": "app",
         "platform": "google_play",
         "title": f"{name} Google Play 指标",
-        "body": f"{country} Google Play 累计评分 {rating_count}",
+        "body": f"{country} Google Play " + " · ".join(fields),
         "url": url,
         "region": country,
-        "metrics": {"rating": rating, "rating_count": rating_count, "rating_count_observed": True},
+        "metrics": metrics,
         "raw": {
             "package_name": app_id,
             "app_name": name,
             "developer": developer,
-            "rating_count": rating_count,
-            "rating_count_scope": "global",
-            "average_rating": rating,
+            **({"rating_count": rating_count, "rating_count_scope": "global", "average_rating": rating} if rating_count is not None else {}),
+            **({"downloads_label": label, "downloads_scope": "global"} if bucket is not None else {}),
             "storefront": country,
             "public_data": True,
             "collection_method": discovery,
@@ -1104,7 +1145,7 @@ def collect_google_play(conn: sqlite3.Connection, brand: dict) -> list[dict]:
                 conn,
                 row["id"],
                 status="ok" if matched else "empty",
-                error="" if matched else "Google Play 公开页面未返回评分或评论",
+                error="" if matched else "Google Play 公开页面未返回评分、下载量或评论",
             )
     return payloads
 

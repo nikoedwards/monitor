@@ -831,8 +831,8 @@ export interface MarketShareTrendResponse {
   summary: MarketShareTrendSummary[];
 }
 
-export type BrandMetric = "app_store_ratings" | "google_play_ratings" | "app_downloads";
-export type AppMetric = "rating_count" | "downloads";
+export type BrandMetric = "app_store_ratings" | "google_play_ratings" | "app_downloads" | "downloads_lower_bound" | "google_play_installs";
+export type AppMetric = "rating_count" | "downloads" | "downloads_lower_bound" | "google_play_installs";
 
 export interface AppObservation extends Record<AppMetric, number | null> {
   key: string;

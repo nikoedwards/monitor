@@ -391,8 +391,10 @@ def insert_record_if_new(conn: sqlite3.Connection, payload: dict) -> dict | None
                 (source_id, external_id),
             ).fetchone()
         if existing:
+            app_metrics = payload.get("metrics") or {}
             if (payload.get("data_type") == "app_metric" and source_id in ("app_store_reviews", "google_play_reviews")
-                    and payload.get("occurred_at") and (payload.get("metrics") or {}).get("rating_count_observed") is True):
+                    and payload.get("occurred_at") and (app_metrics.get("rating_count_observed") is True
+                    or (source_id == "google_play_reviews" and "downloads_lower_bound" in app_metrics))):
                 # Store collectors use one external ID per app, storefront and day.
                 # A later refresh can legitimately report fewer ratings.
                 conn.execute(

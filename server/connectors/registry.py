@@ -57,7 +57,7 @@ REGISTRY: list[ConnectorSpec] = [
     ConnectorSpec(
         id="google_play_reviews", name="Google Play 评分与评论", category="voc", dimension="voc",
         tier=1, vendor="Google", sync_mode="scheduled", cadence="daily",
-        notes="通过 Google Play 公开详情页 JSON-LD 抓取 US/JP 累计评分与平均星级，并从公开 PlayStoreUi RPC 抓取全球最新评论；未配置链接时按品牌名自动发现应用。",
+        notes="从美国和日本商店页面采集公开评分、全球累计安装数和公开下载档位，并采集最新评论。安装数据按包名去重，单独统计。",
         collect=collectors.collect_google_play,
     ),
     ConnectorSpec(

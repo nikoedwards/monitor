@@ -135,8 +135,8 @@ class MarketShareTests(unittest.TestCase):
         add_app("first", "15T08:00:00", 15, rating=4.5, downloads_est=1500)
         add_app("older", "17T08:00:00", 21)
         add_app("latest", "17T09:00:00", 12, downloads=0)
-        add_app("play-us", "17T08:00:00", 50, platform="google_play")
-        add_app("play-jp", "17T09:00:00", 50, platform="google_play", region="JP")
+        add_app("play-us", "17T08:00:00", 50, platform="google_play", downloads_lower_bound=10000, google_play_installs=11874)
+        add_app("play-jp", "17T09:00:00", None, platform="google_play", region="JP", downloads_lower_bound=10000, google_play_installs=11875)
         self.add_record(
             "user-review", "b", dimension="voc", channel="app", platform="app_store",
             source_id="app_store_reviews", metrics={"rating": 5},
@@ -150,7 +150,8 @@ class MarketShareTests(unittest.TestCase):
         summary = market_observations("a,b", **options)
         self.assertEqual(summary["countries"], ["US"])
         self.assertEqual(summary["brands"][0]["metrics"], {
-            "app_store_ratings": 12, "google_play_ratings": 50, "app_downloads": 0,
+            "app_store_ratings": 12, "google_play_ratings": 50, "app_downloads": 0, "downloads_lower_bound": 10000,
+            "google_play_installs": 11875,
         })
         self.assertEqual(summary["brands"][1]["metrics"], {})
 
@@ -165,6 +166,16 @@ class MarketShareTests(unittest.TestCase):
         regional = market_observations("a", "US", include_history=True, **options)["brands"][0]
         self.assertEqual([app["app_id"] for app in regional["apps"]], ["123"])
         self.assertNotIn("google_play_ratings", regional["metrics"])
+        self.assertNotIn("downloads_lower_bound", regional["metrics"])
+        self.assertNotIn("google_play_installs", regional["metrics"])
+
+        add_app("other-app", "17T07:00:00", None, platform="google_play", downloads_lower_bound=1000)
+        self.conn.execute("UPDATE records SET url = ? WHERE id = 'other-app'", (
+            "https://play.google.com/store/apps/details?id=com.alpha.other",))
+        mixed = market_observations("a", include_history=True, **options)["brands"][0]
+        self.assertNotIn("google_play_installs", mixed["metrics"])
+        self.assertNotIn("google_play_installs", mixed["daily"][0]["metrics"])
+        self.assertEqual(mixed["metrics"]["downloads_lower_bound"], 11000)
 
     def add_growth_rating(self, brand, day, count, *, app="123", platform="app_store", region="US", hour=8, **metrics):
         record_id = f"{brand}-{app}-{day}-{platform}-{region}-{hour}"

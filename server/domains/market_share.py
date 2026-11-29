@@ -144,6 +144,10 @@ def _record_signals(
             )
 
         if is_app:
+            # A Play download bucket is descriptive only. A bucket-only snapshot
+            # must not displace a previously observed rating in the share model.
+            if platform == "google_play" and "downloads_lower_bound" in metrics and metrics.get("rating_count") is None and not any(k in metrics for k in DOWNLOAD_KEYS):
+                continue
             # Play exposes a global cumulative rating count even on localized
             # storefronts. Do not present it as ratings from a single country.
             if country and platform == "google_play" and data_type == "app_metric":
@@ -477,6 +481,8 @@ def _app_observation(row: sqlite3.Row, platform: str, region: str, raw: dict, me
             (value for key in DOWNLOAD_KEYS if (value := _observed_number(metrics, key)) is not None),
             default=None,
         ),
+        "downloads_lower_bound": _observed_number(metrics, "downloads_lower_bound") if platform == "google_play" else None,
+        "google_play_installs": _observed_number(metrics, "google_play_installs") if platform == "google_play" else None,
     }
 
 
@@ -510,24 +516,52 @@ def _brand_observations(
 ) -> tuple[dict, set[str]]:
     brand_id = brand["id"]
     countries: set[str] = set()
-    totals: dict = {}
-    daily: dict[str, dict] = defaultdict(dict)
     apps: dict[str, dict] = {}
     app_days: dict[str, list[dict]] = defaultdict(list)
-    app_days_seen: set[tuple[str, str]] = set()
+    app_by_day: dict[tuple[str, str], dict] = {}
     for observation in _iter_app_observations(conn, brand_id, start, end, country, countries):
         platform = observation["platform"]
         key = observation["key"]
         day = observation["date"]
-        values = {f"{platform}_ratings": observation["rating_count"], "app_downloads": observation["downloads"]}
-        if key not in apps:
-            apps[key] = observation
-            _sum_observations(totals, values)
-        if include_history and (key, day) not in app_days_seen:
-            app_days_seen.add((key, day))
+        if not include_history and key in apps and apps[key]["date"] != day:
+            continue
+        if (key, day) in app_by_day:
+            # Localized Play pages can omit different fields on the same day.
+            # Rows are newest first. Fill only gaps for this global package.
+            if platform == "google_play":
+                current = app_by_day[key, day]
+                for field in ("rating_count", "downloads", "downloads_lower_bound", "google_play_installs"):
+                    if current[field] is None:
+                        if field == "google_play_installs" and current["downloads_lower_bound"] != observation["downloads_lower_bound"]:
+                            continue
+                        current[field] = observation[field]
+            continue
+        app_by_day[key, day] = observation
+        apps.setdefault(key, observation)
+        if include_history:
             app_days[key].append(observation)
-            _sum_observations(daily[day], values)
 
+    def sum_apps(observations):
+        values = {}
+        complete = True
+        for app in observations:
+            platform = app["platform"]
+            _sum_observations(values, {
+                f"{platform}_ratings": app["rating_count"], "app_downloads": app["downloads"],
+                "downloads_lower_bound": app["downloads_lower_bound"], "google_play_installs": app["google_play_installs"],
+            })
+            if platform == "google_play" and app["google_play_installs"] is None:
+                complete = False
+        if not complete:
+            values.pop("google_play_installs", None)
+        return values
+
+    totals = sum_apps(apps.values())
+    if include_history:
+        by_date = defaultdict(list)
+        for (_, day), app in app_by_day.items():
+            by_date[day].append(app)
+        daily = {day: sum_apps(items) for day, items in by_date.items()}
     result = {"brand_id": brand_id, "name": brand["name"], "metrics": totals}
     if include_history:
         result["daily"] = [{"date": day, "metrics": daily[day]} for day in sorted(daily, reverse=True) if daily[day]]

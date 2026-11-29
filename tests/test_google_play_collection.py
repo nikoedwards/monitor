@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -66,6 +67,39 @@ class GooglePlayCollectorTests(unittest.TestCase):
         self.assertEqual(4, payload["metrics"]["rating"])
         self.assertEqual("US", payload["region"])
         self.assertIn("com.example.app", payload["url"])
+
+    @patch("server.connectors.collectors.fetch_text")
+    def test_download_bucket_without_ratings(self, fetch):
+        for label, floor in [("500+", 500), ("10K+", 10000), ("5M+", 5000000), ("1B+", 1000000000)]:
+            with self.subTest(label=label):
+                fetch.return_value = (
+                    '<script type="application/ld+json">{"name":"Bee AI"}</script>'
+                    f'<div>4.8</div><div>reviews</div><div>{label}</div><div>Downloads</div>'
+                )
+                result = _google_play_detail({"id": "bee"}, "com.bee.android", "JP")
+                self.assertEqual(result["metrics"], {"downloads_lower_bound": floor, "google_play_installs": None})
+                self.assertEqual(result["raw"]["downloads_label"], label)
+
+    @patch("server.connectors.collectors.fetch_text")
+    def test_install_count_requires_matching_package_and_visible_bucket(self, fetch):
+        for package, floor, count, expected in [
+            ("com.example.app", 10000, 11875, 11875),
+            ("com.other.app", 10000, 11875, None),
+            ("com.example.app", 5000, 11875, None),
+            ("com.example.app", 10000, 9999, None),
+        ]:
+            with self.subTest(package=package, floor=floor, count=count):
+                app = [None] * 78
+                app[13] = ["10,000+", floor, count, "10K+"]
+                app[77] = [package]
+                data = json.dumps([None, [None, None, app]])
+                fetch.return_value = (
+                    '<script type="application/ld+json">{"name":"Example"}</script>'
+                    "<script>AF_initDataCallback({key: 'ds:5', hash: '10', data:" + data + "});</script>"
+                    "<div>10K+</div><div>Downloads</div>"
+                )
+                result = _google_play_detail({"id": "sample"}, "com.example.app", "US")
+                self.assertEqual(result["metrics"]["google_play_installs"], expected)
 
     @patch("server.connectors.collectors._google_play_detail")
     @patch("server.connectors.collectors._google_play_review_payloads")
