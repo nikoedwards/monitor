@@ -582,6 +582,7 @@ export interface WebSnapshot {
   final_url?: string;
   title?: string;
   screenshot_url: string;
+  preview_url?: string;
   archive_url?: string;
   archive_size?: number;
   archive_self_contained?: boolean;

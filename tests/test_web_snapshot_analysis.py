@@ -17,6 +17,7 @@ from urllib.parse import quote
 from unittest.mock import MagicMock, patch
 
 from PIL import Image, ImageDraw
+from starlette.requests import Request
 
 from server.domains.web import (
     _capture_one,
@@ -494,6 +495,7 @@ class PeriodStatsTests(unittest.TestCase):
             }
         )
         self.assertEqual(result["archive_url"], "/snapshots/snapshot.html?v=5")
+        self.assertEqual(result["preview_url"], "/api/web/snapshots/snapshot-1/preview")
 
     def test_snapshot_comparison_returns_a_focused_jpeg(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -604,13 +606,38 @@ class PeriodStatsTests(unittest.TestCase):
         conn.close()
 
 
+class TimelinePreviewTests(unittest.TestCase):
+    def test_old_snapshots_use_top_center_crop_and_reuse_cached_file(self):
+        from server.snapshot_previews import ensure_preview
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "capture.png"
+            for size, visible_box in [
+                ((960, 3000), (0, 0, 960, 720)),
+                ((2000, 720), (520, 0, 1480, 720)),
+            ]:
+                with self.subTest(size=size):
+                    image = Image.new("RGB", size, "blue")
+                    image.paste("red", visible_box)
+                    image.save(source)
+                    path = ensure_preview(source, 480)
+                    with Image.open(path) as card:
+                        self.assertEqual(card.size, (480, 360))
+                        self.assertEqual(card.format, "WEBP")
+                        self.assertEqual(card.getpixel((240, 180)), (255, 0, 0))
+                        self.assertEqual(card.crop((3, 3, 477, 357)).getextrema(), ((255, 255), (0, 0), (0, 0)))
+                    with patch("PIL.Image.open", side_effect=AssertionError("decoded twice")):
+                        self.assertEqual(ensure_preview(source, 480), path)
+                    path.unlink()
+
+
 class SnapshotDeletionTests(unittest.TestCase):
     def test_delete_snapshot_removes_files_record_and_cached_analysis(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             screenshot = root / "capture.png"
             archive = root / "capture.html"
-            screenshot.write_bytes(b"png")
+            Image.new("RGB", (480, 600), "red").save(screenshot)
             archive.write_text("<html></html>", encoding="utf-8")
             conn = sqlite3.connect(":memory:")
             conn.row_factory = sqlite3.Row
@@ -639,9 +666,19 @@ class SnapshotDeletionTests(unittest.TestCase):
                 ("analysis-1", None, "brand-1"),
             )
             with patch("server.domains.web.SNAPSHOT_DIR", root):
+                scope = {"type": "http", "method": "GET", "headers": []}
+                preview = web_domain.snapshot_preview("snapshot-1", Request(scope), 480, conn)
+                self.assertEqual(preview.media_type, "image/webp")
+                self.assertIn("immutable", preview.headers["cache-control"])
+                self.assertTrue(preview.path.is_file())
+                scope["headers"] = [(b"if-none-match", preview.headers["etag"].encode())]
+                cached = web_domain.snapshot_preview("snapshot-1", Request(scope), 480, conn)
+                self.assertEqual(cached.status_code, 304)
+                self.assertEqual(cached.body, b"")
                 result = delete_snapshot("snapshot-1", conn)
             self.assertEqual(result["deleted"], "snapshot-1")
             self.assertFalse(screenshot.exists())
+            self.assertFalse(preview.path.exists())
             self.assertFalse(archive.exists())
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM web_snapshots").fetchone()[0], 0)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM web_snapshot_analyses").fetchone()[0], 0)

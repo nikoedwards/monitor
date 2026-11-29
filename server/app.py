@@ -73,8 +73,8 @@ async def secure_snapshot_archives(request, call_next):
     """Force archived HTML into an opaque, offline sandbox even when opened directly."""
     response = await call_next(request)
     path = request.url.path.lower()
-    comparison_image = path.startswith("/api/web/snapshots/") and path.endswith("/comparison")
-    if path.startswith("/api/") and not comparison_image and not path.startswith(("/api/media/thumbnail", "/api/media/cache/")):
+    snapshot_image = path.startswith("/api/web/snapshots/") and path.endswith(("/comparison", "/preview")) and response.status_code < 400
+    if path.startswith("/api/") and not snapshot_image and not path.startswith(("/api/media/thumbnail", "/api/media/cache/")):
         response.headers["Cache-Control"] = "no-store"
         response.headers["Pragma"] = "no-cache"
     if path.startswith("/snapshots/"):

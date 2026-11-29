@@ -96,7 +96,7 @@ export default function Web() {
   const [now, setNow] = useState(() => Date.now());
   const { data: monitors = [], isLoading } = useWebMonitors(brandId);
   const { data: summary, isFetching: summaryLoading, error: summaryError } = useWebSummary(brandId, selected, range);
-  const { data: snapshots = [], isFetching: snapshotsLoading, error: snapshotsError } = useWebSnapshots(brandId, selected, range);
+  const { data: snapshots = [], isLoading: snapshotsLoading, error: snapshotsError } = useWebSnapshots(brandId, selected, range);
   const webAnalysis = useWebAnalysis(brandId, selected, range);
   const { capture, update, remove } = useWebMutations();
 
@@ -539,6 +539,23 @@ function SnapshotHistoryModal({
   );
 }
 
+function TimelinePreview({ snapshot }: { snapshot: WebSnapshot }) {
+  const [failed, setFailed] = useState(false);
+  const preview = !failed && snapshot.preview_url;
+  return (
+    <img
+      src={preview || snapshot.screenshot_url}
+      srcSet={preview ? [480, 960, 1440].map((width) => `${preview}?width=${width} ${width}w`).join(", ") : undefined}
+      sizes="auto, (max-width: 640px) 100vw, 480px"
+      loading="lazy"
+      decoding="async"
+      className="w-full h-full object-cover object-top"
+      alt={snapshot.title}
+      onError={preview ? () => setFailed(true) : undefined}
+    />
+  );
+}
+
 function SnapshotTimeline({ snapshots, loading, brandId, monitorId, rangeText }: { snapshots: WebSnapshot[]; loading: boolean; brandId: string; monitorId?: string; rangeText: string }) {
   const [active, setActive] = useState<WebSnapshot | null>(null);
   const [mode, setMode] = useState<SnapshotMode>("screenshot");
@@ -608,9 +625,7 @@ function SnapshotTimeline({ snapshots, loading, brandId, monitorId, rangeText }:
                 aria-label={`查看 ${fmtDate(snapshot.snapshot_date)} 快照`}
               >
                 <div className="aspect-[4/3] overflow-hidden" style={{ background: "var(--bg-soft-2)" }}>
-                  {!active && !historyOpen && snapshot.screenshot_url && (
-                    <img src={snapshot.screenshot_url} alt={snapshot.title} loading="lazy" fetchPriority="low" decoding="async" className="w-full h-full object-cover object-top" />
-                  )}
+                  {snapshot.screenshot_url && <TimelinePreview snapshot={snapshot} />}
                 </div>
                 <div className="p-2.5">
                   <div className="flex items-center justify-between gap-1">

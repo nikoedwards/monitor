@@ -13,13 +13,18 @@ from pathlib import Path
 from statistics import mean
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.staticfiles import NotModifiedResponse
+from PIL import Image
 
 from .. import ai
 from ..analysis_jobs import analysis_job
 from ..config import DEFAULT_CRAWL_LIMIT, SNAPSHOT_DIR
 from ..fetchers import FetchError, fetch_page
 from ..schemas import WebMonitorIn, WebMonitorUpdate
+from ..snapshot_previews import PREVIEW_WIDTHS, delete_screenshot, ensure_preview
 from ..snapshot import (
     ARCHIVE_REPLAY_VERSION,
     analyze_change,
@@ -189,6 +194,7 @@ def snapshot_to_dict(row: sqlite3.Row | dict) -> dict:
     item["capture_method"] = raw.get("method")
     item["archive_self_contained"] = bool((raw.get("archive") or {}).get("self_contained"))
     item["screenshot_url"] = f"/snapshots/{item['screenshot_path']}" if item.get("screenshot_path") else ""
+    item["preview_url"] = f"/api/web/snapshots/{item['id']}/preview" if item["screenshot_url"] else ""
     item["archive_url"] = (
         f"/snapshots/{item['html_path']}?v={ARCHIVE_REPLAY_VERSION}" if item.get("html_path") else ""
     )
@@ -442,6 +448,10 @@ def _capture_one(conn: sqlite3.Connection, monitor: dict, url: str, *, wait_for_
         elif text_score >= TEXT_CHANGE_THRESHOLD:
             summary += " 截图视觉变化较小，主要差异来自文本。"
     archive_size = int((capture_meta.get("archive") or {}).get("archive_size") or 0)
+    try:
+        ensure_preview(SNAPSHOT_DIR / screenshot, PREVIEW_WIDTHS[0])
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        logger.warning("Could not prepare timeline preview for %s: %s", screenshot, exc)
     snapshot_id = new_id()
     conn.execute(
         """
@@ -848,7 +858,11 @@ def _delete_snapshot_files(rows) -> None:
             if not filename:
                 continue
             path = (SNAPSHOT_DIR / filename).resolve()
-            if path.parent == root and path.is_file():
+            if path.parent != root:
+                continue
+            if filename == row["screenshot_path"]:
+                delete_screenshot(path)
+            elif path.is_file():
                 path.unlink(missing_ok=True)
 
 
@@ -876,6 +890,28 @@ def capture(monitor_id: str, conn: sqlite3.Connection = Depends(get_conn)):
         "monitor_id": monitor_id,
         "message": "截图任务已排队，完成后会出现在时间线中",
     }
+
+
+@router.get("/snapshots/{snapshot_id}/preview")
+def snapshot_preview(snapshot_id: str, request: Request, width: int = PREVIEW_WIDTHS[0], conn: sqlite3.Connection = Depends(get_conn)):
+    if width not in PREVIEW_WIDTHS:
+        raise HTTPException(status_code=422, detail="不支持的预览图尺寸")
+    row = conn.execute("SELECT screenshot_path FROM web_snapshots WHERE id = ?", (snapshot_id,)).fetchone()
+    if not row or not row["screenshot_path"]:
+        raise HTTPException(status_code=404, detail="快照没有截图")
+    source = (SNAPSHOT_DIR / row["screenshot_path"]).resolve()
+    if source.parent != SNAPSHOT_DIR.resolve() or not source.is_file():
+        raise HTTPException(status_code=404, detail="找不到截图文件")
+    try:
+        path = ensure_preview(source, width)
+        response = FileResponse(path, media_type="image/webp", stat_result=path.stat())
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise HTTPException(status_code=404, detail="无法生成预览图") from exc
+    response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+    # Access-controlled installations revalidate cached files on each visit.
+    if StaticFiles().is_not_modified(response.headers, request.headers):
+        return NotModifiedResponse(response.headers)
+    return response
 
 
 @router.get("/snapshots/{snapshot_id}/comparison")
