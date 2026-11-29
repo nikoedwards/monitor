@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import tempfile
 import threading
@@ -34,6 +35,20 @@ class MarketingInsightsJobTests(unittest.TestCase):
         return insights_summary(brand_id="plaud", dimension="marketing", channel="community",
                                 start_date="2026-10-24", end_date="2026-11-22", platforms="reddit",
                                 conn=self.conn, **options)
+
+    def test_topic_counts_and_sources_come_from_filtered_records(self):
+        answer = {"summary": "同一功能的反馈存在分歧。", "topics": [
+            {"title": "单条建议", "neutral": ["R2"]},
+            {"title": "录音体验", "positive": ["R2", "R2"], "negative": ["R1", "R99"]},
+            {"title": "无依据的主题", "negative": ["R3"]},
+        ]}
+        with patch.object(ai, "call_llm", return_value=json.dumps(answer)):
+            result = insights_summary(brand_id="plaud", dimension="marketing", channel="community", conn=self.conn)
+        top, single = result["feedback_topics"]
+        self.assertEqual([2, 1], [top["mentions"], single["mentions"]])
+        self.assertEqual({"positive": 1, "negative": 1, "neutral": 0}, top["counts"])
+        self.assertEqual(["A product request", "Community post"], [entry["title"] for entry in top["evidence"]])
+        self.assertTrue(all(entry["url"] == "" for entry in top["evidence"]))
 
     def wait_for_job(self):
         deadline = time.monotonic() + 5

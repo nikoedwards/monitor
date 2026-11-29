@@ -519,7 +519,8 @@ export function useInsightsSummary(brandId?: string, dimension?: string, channel
   const filterParams = { ...filters, sources: filters.sources?.join(","), platforms: filters.platforms?.join(",") };
   const queryClient = useQueryClient();
   const background = dimension === "marketing" || dimension === "voc";
-  const namespace = dimension === "voc" ? "insights-summary-voc-v2" : background ? "marketing-insights-summary" : "insights-summary";
+  const namespace = dimension === "marketing" && channel === "community" ? "insights-community-v2" :
+    dimension === "voc" ? "insights-summary-voc-v2" : background ? "marketing-insights-summary" : "insights-summary";
   const queryKey = [namespace, brandId, dimension, channel, rp, filterParams];
   const storageKey = persistentTaskKey(namespace, [brandId, dimension, channel, rp.start_date, rp.end_date, JSON.stringify(filterParams)]);
   const params = { brand_id: brandId, dimension, channel, background: background || undefined, ...filterParams, ...rp };

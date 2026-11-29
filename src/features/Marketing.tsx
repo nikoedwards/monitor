@@ -337,7 +337,7 @@ export default function Marketing() {
       )}
 
       <Card>
-        <SectionTitle title="智能总结" subtitle="基于所选时间范围与渠道的记录，由大模型生成要点 / 情绪 / 代表内容" />
+        <SectionTitle title="智能总结" subtitle={isCommunity ? "查看用户反复提及的体验、具体诉求和原文依据" : "基于所选时间范围与渠道的记录，由大模型生成要点 / 情绪 / 代表内容"} />
         <SmartSummary brandId={brandId} dimension="marketing" channel={activeChannel} range={range} filters={{ platform: activeChannel === "social" && socialPlatform !== "all" ? socialPlatform : undefined, platforms: isCommunity && hidden.size ? (() => { const visible = (summary?.by_platform || []).map((item: any) => item.platform).filter((item: string) => item && !hidden.has(item)); return visible.length ? visible : ["__none__"]; })() : undefined, publication_domain: selectedPublication?.domain, publication_name: selectedPublication?.name }} />
       </Card>
 

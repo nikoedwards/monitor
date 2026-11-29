@@ -334,7 +334,11 @@ def summarize_records(conn: sqlite3.Connection, records: list[dict], context: di
             "url": r.get("url"),
             "at": r.get("occurred_at"),
         })
-    prompt = SUMMARY_PROMPT_TEMPLATE.format(
+    from .community_insights import PROMPT, resolve_topics
+
+    community = context.get("dimension") == "marketing" and context.get("channel") == "community"
+    template = PROMPT if community else SUMMARY_PROMPT_TEMPLATE
+    prompt = template.format(
         start=context.get("start") or "",
         end=context.get("end") or "",
         channel=context.get("channel") or "全部",
@@ -345,17 +349,28 @@ def summarize_records(conn: sqlite3.Connection, records: list[dict], context: di
     records_by_ref = {item["id"]: item for item in items}
 
     def validate_first(_, card):
+        if community:
+            topics = resolve_topics([card], items)
+            return finding_preview(topics[0]) if topics else None
         ref = card.get("id")
         source = records_by_ref.get(ref) if isinstance(ref, str) else None
         reason = card.get("why")
         if source and isinstance(reason, str) and reason.strip():
             return finding_preview({"title": reason.strip(), "evidence": [source]})
 
-    with first_grounded_card({"representative"}, validate_first):
+    with first_grounded_card({"topics"} if community else {"representative"}, validate_first):
         text = call_llm(cfg, SUMMARY_SYSTEM, prompt)
     parsed = _extract_json(text)
     if not isinstance(parsed, dict):
         raise LlmError("大模型未返回有效的总结对象")
+    if community:
+        topics = parsed.get("topics")
+        if not isinstance(topics, list) or not isinstance(parsed.get("summary"), str):
+            raise LlmError("大模型未返回完整的社群总结")
+        feedback_topics = resolve_topics(topics, items)
+        if topics and not feedback_topics:
+            raise LlmError("社群总结缺少有效的原文依据")
+        return {"summary": parsed["summary"], "feedback_topics": feedback_topics, "record_count": len(items)}
     parsed.setdefault("summary", "")
     for key in ("highlights", "themes", "representative"):
         if not isinstance(parsed.get(key), list):
