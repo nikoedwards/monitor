@@ -16,7 +16,7 @@ from typing import Annotated
 from urllib.parse import urlparse
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from .. import ai
@@ -24,6 +24,7 @@ from ..analysis_jobs import analysis_job
 from ..config import ROOT
 from ..connectors.hiring.linkedin import parse_linkedin_job_title
 from ..connectors.hiring.runner import (
+    collect_new_focus_person,
     discover_linkedin_people_candidates,
     ingest_browser_hiring_capture,
     run_hiring_collection,
@@ -167,6 +168,7 @@ def profile_to_dict(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
         "SELECT * FROM linkedin_profile_snapshots WHERE profile_id = ? ORDER BY snapshot_date DESC, created_at DESC LIMIT 1",
         (item["id"],),
     ).fetchone()
+    item["last_profile_success_at"] = latest["created_at"] if latest else None
     item["latest_snapshot"] = profile_snapshot_to_dict(latest) if latest else None
     return item
 
@@ -400,7 +402,8 @@ def _validated_profile_url(value: str) -> tuple[str, str, str]:
 
 
 @router.post("/employees")
-def create_employee(payload: LinkedInProfileIn, conn: sqlite3.Connection = Depends(get_conn)):
+def create_employee(payload: LinkedInProfileIn, conn: sqlite3.Connection = Depends(get_conn),
+                    background_tasks: BackgroundTasks = None):
     fetch_brand(conn, payload.brand_id)
     url, canon, external_id = _validated_profile_url(payload.profile_url)
     existing = conn.execute(
@@ -424,6 +427,8 @@ def create_employee(payload: LinkedInProfileIn, conn: sqlite3.Connection = Depen
             ),
         )
         row = conn.execute("SELECT * FROM linkedin_profiles WHERE id = ?", (existing["id"],)).fetchone()
+        if background_tasks is not None and row["monitor"] and not row["last_attempt_at"]:
+            background_tasks.add_task(collect_new_focus_person, payload.brand_id, row["id"])
         return profile_to_dict(conn, row)
 
     profile_id = new_id()
@@ -440,6 +445,8 @@ def create_employee(payload: LinkedInProfileIn, conn: sqlite3.Connection = Depen
             url, canon, int(payload.monitor), now, now, now,
         ),
     )
+    if background_tasks is not None and payload.monitor:
+        background_tasks.add_task(collect_new_focus_person, payload.brand_id, profile_id)
     return profile_to_dict(conn, conn.execute("SELECT * FROM linkedin_profiles WHERE id = ?", (profile_id,)).fetchone())
 
 

@@ -859,21 +859,30 @@ def discover_linkedin_people_candidates(
 def run_linkedin_people_collection(conn: sqlite3.Connection, brand: dict, link_id: str | None = None) -> dict:
     """Discover candidates, then capture monitored LinkedIn profiles and activity."""
     discovery = discover_linkedin_people_candidates(conn, brand, link_id=link_id)
-    summary = {
-        **discovery,
-        "profile_changes": 0,
-        "activities": 0,
-    }
+    return _collect_monitored_people(conn, brand["id"], discovery)
 
+
+def collect_new_focus_person(brand_id: str, profile_id: str) -> None:
+    from ...db import db
+    from ...scheduler import SCHEDULER_WORK_SLOT
+
+    with SCHEDULER_WORK_SLOT, db() as conn:
+        _collect_monitored_people(conn, brand_id, {"errors": 0, "error_messages": []}, profile_id)
+
+
+def _collect_monitored_people(conn: sqlite3.Connection, brand_id: str, discovery: dict,
+                              profile_id: str | None = None) -> dict:
+    summary = {**discovery, "profile_changes": 0, "activities": 0}
     provider = pick_people_provider("linkedin", conn)
     if provider is not None:
+        target = "AND id = ? AND last_attempt_at IS NULL" if profile_id else ""
         profiles = conn.execute(
-            """
+            f"""
             SELECT * FROM linkedin_profiles
-            WHERE brand_id = ? AND status = 'active' AND monitor = 1
+            WHERE brand_id = ? AND status = 'active' AND monitor = 1 {target}
             ORDER BY COALESCE(last_attempt_at, ''), id LIMIT 300
             """,
-            (brand["id"],),
+            (brand_id, profile_id) if profile_id else (brand_id,),
         ).fetchall()
         for row in profiles:
             profile = dict(row)

@@ -949,6 +949,10 @@ export function usePostingMutations() {
 export function useEmployees(brandId?: string) {
   return useQuery({
     queryKey: ["li-employees", brandId],
+    refetchInterval: (query) => query.state.data?.some((person) =>
+      person.monitor && !person.last_attempt_at && person.created_at &&
+      Date.now() - Date.parse(person.created_at) < 120_000
+    ) ? 3000 : false,
     queryFn: () => api.get<{ employees: import("./api").LinkedInEmployee[] }>(`/api/hiring/employees${qs({ brand_id: brandId })}`).then((d) => d.employees),
     enabled: !!brandId,
   });

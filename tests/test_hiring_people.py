@@ -1,9 +1,11 @@
+from contextlib import nullcontext
+
 import json
 import sqlite3
 import unittest
 from unittest.mock import patch
 
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 
 from server.connectors.hiring.base import ActivityRef, ProfileRef, ProfileSnapshot, RenderResult
 from server.connectors.hiring.linkedin import LinkedInPeopleProvider
@@ -88,6 +90,24 @@ class HiringPeopleTests(unittest.TestCase):
             profile["id"], LinkedInProfileUpdate(monitor=False), self.conn
         )
         self.assertFalse(updated["monitor"])
+
+    def test_create_triggers_first_capture_only_for_added_person(self):
+        other = create_employee(LinkedInProfileIn(brand_id="brand-1", profile_url="https://www.linkedin.com/in/other/"), self.conn)
+        tasks = BackgroundTasks()
+        new = create_employee(LinkedInProfileIn(brand_id="brand-1", profile_url="https://www.linkedin.com/in/new/"),
+                              self.conn, tasks)
+        self.assertEqual(len(tasks.tasks), 1)
+        task = tasks.tasks[0]
+        with patch("server.db.db", return_value=nullcontext(self.conn)), patch(
+            "server.connectors.hiring.runner.pick_people_provider", return_value=_FakePeopleProvider()
+        ):
+            task.func(*task.args)
+            task.func(*task.args)
+        new_row = employee_history(new["id"], self.conn)["profile"]
+        self.assertTrue(new_row["last_profile_success_at"])
+        self.assertEqual(new_row["snapshot_count"], 1)
+        self.assertEqual(new_row["change_count"], 0)
+        self.assertIsNone(employee_history(other["id"], self.conn)["profile"]["last_attempt_at"])
 
     def test_rejects_non_linkedin_profile_url(self):
         with self.assertRaises(HTTPException) as ctx:

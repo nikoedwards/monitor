@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CurrentFinding } from "../components/CurrentFinding";
 import { useParams } from "react-router-dom";
 import { TrendChart, Bars, SimpleLine } from "../components/charts";
@@ -443,7 +443,7 @@ function PeopleTab({ brandId, onConfigureSources }: { brandId: string; onConfigu
   const [activityProfile, setActivityProfile] = useState("all");
   const [activityType, setActivityType] = useState("all");
   const [activityKeyword, setActivityKeyword] = useState("");
-  const { data: activities = [] } = useActivities(brandId, undefined, {
+  const { data: activities = [], refetch: refreshActivities } = useActivities(brandId, undefined, {
     profileIds: activityProfile === "all" ? undefined : [activityProfile],
     activityType,
     keyword: activityKeyword,
@@ -488,6 +488,9 @@ function PeopleTab({ brandId, onConfigureSources }: { brandId: string; onConfigu
   const profileChanges = focusPeople.reduce((sum, employee) => sum + (employee.change_count || 0), 0);
   const seenDates = focusPeople.map((employee) => employee.last_attempt_at).filter((value): value is string => !!value).sort();
   const latestSeen = seenDates.length ? seenDates[seenDates.length - 1] : undefined;
+  useEffect(() => {
+    if (latestSeen) void refreshActivities();
+  }, [latestSeen, refreshActivities]);
 
   return (
     <div className="space-y-4">
@@ -523,7 +526,7 @@ function PeopleTab({ brandId, onConfigureSources }: { brandId: string; onConfigu
             <table className="w-full text-[13px]">
               <thead>
                 <tr style={{ color: "var(--mute)", borderBottom: "1px solid var(--hairline)" }}>
-                  {["人员", "当前身份", "个人页变化", "公开动态", "最近尝试", "采集状态", ""].map((h) => (
+                  {["人员", "当前身份", "个人页变化", "公开动态", "最近尝试", "最近成功读取资料", "采集状态", ""].map((h) => (
                     <th key={h} className="text-left font-medium py-2 px-2 whitespace-nowrap">{h}</th>
                   ))}
                 </tr>
@@ -547,6 +550,7 @@ function PeopleTab({ brandId, onConfigureSources }: { brandId: string; onConfigu
                     <td className="py-2 px-2">{e.change_count ? <Badge tone="warning">{e.change_count} 次</Badge> : "—"}</td>
                     <td className="py-2 px-2 tabular-nums">{fmtNum(e.activity_count)}</td>
                     <td className="py-2 px-2 whitespace-nowrap">{e.last_attempt_at ? fmtDateTime(e.last_attempt_at) : "待首次采集"}</td>
+                    <td className="py-2 px-2 whitespace-nowrap">{e.last_profile_success_at ? fmtDateTime(e.last_profile_success_at) : "暂无"}</td>
                     <td className="py-2 px-2">
                       {e.last_status === "ok" || e.last_status === "partial"
                         ? <Badge tone={e.last_status === "ok" ? "positive" : "warning"}>{e.last_status === "ok" ? "正常" : "部分数据"}</Badge>
