@@ -27,7 +27,7 @@ def access_page(error="", *, return_to_mcp=False):
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <link rel="icon" type="image/png" href="/assets/vine-v.png">
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{SITE_TITLE}</title>
   <meta name="description" content="{SITE_DESCRIPTION}">
@@ -87,7 +87,7 @@ class AccessGate(BaseHTTPMiddleware):
 
     async def dispatch(self, request, call_next):
         path = request.scope["path"]
-        if path in {"/api/health", "/assets/vine-v.png", "/favicon.ico"} and request.method in {"GET", "HEAD"}:
+        if path in {"/api/health", "/favicon.ico"} and request.method in {"GET", "HEAD"}:
             return await call_next(request)
 
         if path == ACCESS_PATH and request.method == "POST":
