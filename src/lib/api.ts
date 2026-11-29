@@ -667,6 +667,8 @@ export interface TrendPoint {
 // Public ad-library monitoring models.  The backend keeps source-specific
 // fields in `raw`; these normalized fields are enough for the dashboard.
 export interface MarketingAd {
+  creative_format?: "image" | "video" | "text" | "unknown";
+  video_url?: string;
   id: string;
   source?: string;
   source_ad_id?: string;

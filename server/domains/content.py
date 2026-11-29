@@ -746,6 +746,23 @@ def _ad_duration_days(started_at: str | None, stopped_at: str | None, end_at: st
         return None
 
 
+def _ad_format(source, raw, snapshot, thumbnail_url, video_url):
+    if source in {"google_ads", "google"}:
+        # SearchCreatives field 4 is the creative format. Even text ads have
+        # screenshot thumbnails, so thumbnail presence is not format evidence.
+        item = raw.get("google_item")
+        code = item.get("4") if isinstance(item, dict) else raw.get("creative_type")
+        return {"1": "text", "2": "image", "3": "video"}.get(str(code), "video" if video_url else "unknown")
+    display = str(snapshot.get("display_format") or "").upper()
+    if display == "VIDEO" or video_url:
+        return "video"
+    if display == "TEXT":
+        return "text"
+    if display == "IMAGE" or thumbnail_url:
+        return "image"
+    return "unknown"
+
+
 def _ad_entity_dict(row: sqlite3.Row) -> dict:
     item = dict(row)
     for key in ("publisher_platforms_json", "link_urls_json", "raw_json"):
@@ -779,9 +796,15 @@ def _ad_entity_dict(row: sqlite3.Row) -> dict:
                     or preview_fields.get("final_url")
                     or preview_fields.get("visible_url")
                 )
+    ad_format = _ad_format(item.get("source_id"), raw, snapshot, thumbnail_url, video_url)
+    body = item.get("creative_body")
+    # Older Google rows store a synthetic image label when copy was absent.
+    # Keep the stored hash stable for lifecycle tracking.
+    if item.get("source_id") == "google_ads" and re.fullmatch(r"图片素材 · 创意 [^\s]+(?: · 类型 \d+)?", body or ""):
+        body = None
     item.update({
         "source": item.get("source_id"), "source_ad_id": item.get("ad_external_id"),
-        "advertiser_name": item.get("page_name"), "body": item.get("creative_body"),
+        "advertiser_name": item.get("page_name"), "body": body, "creative_format": ad_format,
         "delivery_start": item.get("started_at"), "delivery_stop": item.get("stopped_at"),
         "first_seen": item.get("first_seen_at"), "last_seen": item.get("last_seen_at"),
         "status": "active" if item.get("active_status") == "active" else "stopped",
@@ -800,7 +823,7 @@ def _ad_entity_dict(row: sqlite3.Row) -> dict:
 
 
 @router.get("/marketing/ads")
-def marketing_ads(brand_id: str | None = None, days: int = 30, start_date: str | None = None, end_date: str | None = None, platform: str | None = None, source: str | None = None, status: str | None = None, q: str | None = None, limit: int = 100, conn: sqlite3.Connection = Depends(get_conn), compact: bool = False):
+def marketing_ads(brand_id: str | None = None, days: int = 30, start_date: str | None = None, end_date: str | None = None, platform: str | None = None, source: str | None = None, status: str | None = None, q: str | None = None, limit: int = 100, conn: sqlite3.Connection = Depends(get_conn), compact: bool = False, creative_format: str = "all", sort: str = "recent"):
     start, end = resolve_window(days, start_date, end_date)
     where = ["brand_id = ?", "date(first_seen_at) <= date(?)", "date(COALESCE(stopped_at, last_seen_at)) >= date(?)"]
     params: list[object] = [brand_id, end, start]
@@ -809,8 +832,29 @@ def marketing_ads(brand_id: str | None = None, days: int = 30, start_date: str |
     elif status in {"active", "inactive", "stopped"}: where.append("active_status = ?"); params.append("inactive" if status == "stopped" else status)
     if source: where.append("source_id = ?"); params.append(source)
     if q: where.append("(page_name LIKE ? OR creative_body LIKE ?)"); params += [f"%{q}%", f"%{q}%"]
-    rows = conn.execute(f"SELECT * FROM ad_entities WHERE {' AND '.join(where)} ORDER BY last_seen_at DESC LIMIT ?", (*params, max(1, min(limit, 1000)))).fetchall()
-    ads = [_ad_entity_dict(row) for row in rows]
+    formats = {"visual": {"image", "video"}, "image": {"image"}, "video": {"video"}, "text": {"text"}, "unknown": {"unknown"}}
+    if creative_format != "all" and creative_format not in formats:
+        raise HTTPException(400, "Unknown creative format")
+    # Persistence score increases monotonically with duration and caps at 100.
+    # For tied scores, prefer the longer running creative.
+    order = "last_seen_at DESC, id"
+    if sort in {"duration", "score"}:
+        order = "julianday(COALESCE(stopped_at, last_seen_at)) - julianday(started_at) DESC, " + order
+    query = f"SELECT * FROM ad_entities WHERE {' AND '.join(where)} ORDER BY {order}"
+    cap = max(1, min(limit, 1000))
+    if creative_format == "all":
+        query += " LIMIT ?"
+        params.append(cap)
+    ads = []
+    for row in conn.execute(query, params):
+        ad = _ad_entity_dict(row)
+        if creative_format != "all" and ad["creative_format"] not in formats[creative_format]:
+            continue
+        if compact:
+            ad.pop("raw", None)
+        ads.append(ad)
+        if len(ads) >= cap:
+            break
     duplicate_counts = Counter(
         str(item.get("creative_hash"))
         for item in ads
@@ -822,7 +866,7 @@ def marketing_ads(brand_id: str | None = None, days: int = 30, start_date: str |
         card_fields = (
             "id", "source", "source_ad_id", "advertiser_name", "status", "body",
             "platform", "platforms", "country", "countries", "variants",
-            "snapshot_url", "thumbnail_url", "media_url", "landing_url", "creative_url",
+            "snapshot_url", "thumbnail_url", "media_url", "video_url", "landing_url", "creative_url", "creative_format",
             "delivery_start", "delivery_stop", "first_seen", "last_seen",
             "duration_days", "persistence_score", "duplicate_count",
         )

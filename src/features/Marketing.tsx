@@ -758,8 +758,11 @@ const AD_SOURCE_LABEL: Record<string, string> = {
   manual: "手动导入",
 };
 
+const AD_FORMAT_LABEL = { visual: "图片和视频", image: "图片", video: "视频", text: "文字广告", unknown: "格式待确认", all: "全部格式" };
+
 function AdsChannel({ brandId, range, selectedSection, onSectionChange }: AdsChannelProps) {
   const [status, setStatus] = useState("all");
+  const [format, setFormat] = useState<keyof typeof AD_FORMAT_LABEL>("visual");
   const [source, setSource] = useState("all");
   const [sort, setSort] = useState<"duration" | "recent" | "score">("duration");
   const [longOnly, setLongOnly] = useState(false);
@@ -769,8 +772,8 @@ function AdsChannel({ brandId, range, selectedSection, onSectionChange }: AdsCha
     status: status === "all" ? undefined : status,
     source: source === "all" ? undefined : source,
     compact: true,
-    // Pull the complete candidate pool so the conclusion card is not biased
-    // toward the most recently seen 60 ads. Rendering remains capped below.
+    creative_format: format,
+    sort,
     limit: 1000,
   });
 
@@ -780,6 +783,7 @@ function AdsChannel({ brandId, range, selectedSection, onSectionChange }: AdsCha
     return (b.duration_days ?? b.active_days ?? 0) - (a.duration_days ?? a.active_days ?? 0);
   });
   const safeSummary: MarketingAdsSummary = summary || {};
+  const allAverageDuration = safeSummary.avg_duration_days ?? safeSummary.avg_lifetime_days;
   const durationRanked = ads
     .filter((ad) => adDuration(ad) !== undefined)
     .sort((a, b) => (adDuration(b) || 0) - (adDuration(a) || 0));
@@ -821,16 +825,16 @@ function AdsChannel({ brandId, range, selectedSection, onSectionChange }: AdsCha
       {isLoading && !summary && !ads.length ? <Spinner /> : (
         <>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <StatCard label="活跃广告" value={fmtNum(safeSummary.active_ads ?? countAds(ads, "active"))} tone="accent" hint="最近一次快照仍可见" />
-            <StatCard label="新发现" value={fmtNum(safeSummary.new_ads ?? countAds(ads, "new"))} />
-            <StatCard label="平均持续" value={`${Math.round(safeSummary.avg_duration_days ?? safeSummary.avg_lifetime_days ?? averageDuration(ads))} 天`} hint="同一广告的首次/最近发现" />
-            <StatCard label="长投放候选" value={fetchedAds ? fmtNum(longRunningCount) : "—"} tone="accent" hint="持续 ≥ 30 天，优先研究" />
+            <StatCard label="全部活跃广告" value={fmtNum(safeSummary.active_ads)} tone="accent" hint="最近一次快照仍可见" />
+            <StatCard label="全部新发现" value={fmtNum(safeSummary.new_ads)} />
+            <StatCard label="全部广告平均持续" value={allAverageDuration == null ? "—" : `${Math.round(allAverageDuration)} 天`} hint="同一广告的首次/最近发现" />
+            <StatCard label="长投放候选" value={fetchedAds ? fmtNum(longRunningCount) : "—"} tone="accent" hint={`${AD_FORMAT_LABEL[format]} · 持续 ≥ 30 天`} />
           </div>
 
           <Card style={{ borderColor: "rgba(0,112,243,0.28)", background: "linear-gradient(135deg, var(--panel), rgba(0,112,243,0.045))" }}>
             <SectionTitle
               title="先看结论"
-              subtitle="把持续时间转成素材研究优先级；它是稳定度代理，不等于真实转化效果。"
+              subtitle={`${AD_FORMAT_LABEL[format]} · 按投放时长寻找值得拆解的素材`}
               hint="广告库通常没有竞品的转化、成本和利润数据，因此这里用持续时长、当前是否仍活跃和素材变化作为筛选信号。"
             />
             {!fetchedAds ? (
@@ -853,7 +857,7 @@ function AdsChannel({ brandId, range, selectedSection, onSectionChange }: AdsCha
                   <MiniMetric label="≥ 30 天素材" value={`${longRunningCount} 条`} />
                   <MiniMetric label="仍在投放" value={`${activeLongRunningCount} 条`} />
                   <MiniMetric label="最长持续" value={`${Math.round(adDuration(topResearchAds[0]) || 0)} 天`} />
-                  <MiniMetric label="平均稳定度" value={`${Math.round(safeSummary.persistence_score ?? averageScore(ads))}/100`} />
+                  <MiniMetric label="平均稳定度" value={`${Math.round(averageScore(ads))}/100`} />
                 </div>
               </div>
             ) : (
@@ -897,10 +901,13 @@ function AdsChannel({ brandId, range, selectedSection, onSectionChange }: AdsCha
           <Card>
             <SectionTitle
               title={longOnly ? "长投放素材候选" : "广告素材研究清单"}
-              subtitle={`${longOnly ? "已筛选持续 ≥ 30 天的素材" : "公开广告素材"}${fetchedAds ? ` · ${fmtNum(displayAds.length)} 条` : ""}`}
+              subtitle={`${longOnly ? "已筛选持续 ≥ 30 天的素材" : AD_FORMAT_LABEL[format]}${fetchedAds ? ` · ${fmtNum(displayAds.length)} 条` : ""}`}
               action={<div className="flex flex-wrap items-center gap-2">
                 {longOnly && <Button size="sm" variant="ghost" onClick={() => setLongOnly(false)}>清除长投放筛选</Button>}
                 <SegmentGroup value={status as any} options={AD_STATUS_OPTIONS as any} onChange={setStatus} />
+                <select aria-label="素材格式" value={format} onChange={(event) => setFormat(event.target.value as keyof typeof AD_FORMAT_LABEL)} className="h-7 px-2 text-[12px] rounded-md" style={{ background: "var(--bg-soft)", color: "var(--body)", border: "1px solid var(--hairline-strong)" }}>
+                  {Object.entries(AD_FORMAT_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
                 <select value={source} onChange={(event) => setSource(event.target.value)} className="h-7 px-2 text-[12px] rounded-md" style={{ background: "var(--bg-soft)", color: "var(--body)", border: "1px solid var(--hairline-strong)" }}>
                   <option value="all">全部来源</option>
                   {sourceOptions.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
@@ -919,7 +926,7 @@ function AdsChannel({ brandId, range, selectedSection, onSectionChange }: AdsCha
                 {visibleAds.map((ad) => <AdCard key={ad.id || ad.source_ad_id} ad={ad} onOpen={() => setSelectedAd(ad)} />)}
               </div>
             ) : (
-              <EmptyState title={longOnly ? "暂无 30 天以上的素材" : "当前范围没有匹配的广告素材"} hint={longOnly ? "可以清除长投放筛选，查看其他素材。" : "可以调整时间范围、广告状态或来源。"} />
+              <EmptyState title={longOnly ? "暂无 30 天以上的素材" : "当前范围没有匹配的广告素材"} hint={longOnly ? "可以清除长投放筛选，查看其他素材。" : "可以切换素材格式、时间范围或广告来源。"} />
             )}
           </Card>
         </>
@@ -937,7 +944,7 @@ function AdCard({ ad, onOpen }: { ad: MarketingAd; onOpen: () => void }) {
   const score = ad.persistence_score;
   // Snapshot links are webpages on Meta/Google, not image URLs; only use a
   // media/thumbnail URL in an <img> and keep the source link below.
-  const preview = ad.thumbnail_url || ad.media_url;
+  const preview = ad.thumbnail_url || (ad.video_url ? undefined : ad.media_url);
   return (
     <button onClick={onOpen} className="text-left rounded-lg p-3 transition-colors cursor-pointer w-full" style={{ background: "var(--bg-soft)", border: "1px solid var(--hairline)" }}>
       <div className="flex gap-3">
@@ -949,7 +956,7 @@ function AdCard({ ad, onOpen }: { ad: MarketingAd; onOpen: () => void }) {
             <div className="truncate text-[13px] font-medium" style={{ color: "var(--ink)" }}>{advertiser}</div>
             <Badge tone={status === "active" ? "positive" : status === "stopped" ? "warning" : "neutral"}>{adStatusLabel(status)}</Badge>
           </div>
-          <div className="text-[12px] mt-1 line-clamp-2 leading-relaxed" style={{ color: "var(--body)" }}>{ad.body || ad.description || ad.title || "暂无文案"}</div>
+          <div className="text-[12px] mt-1 line-clamp-2 leading-relaxed" style={{ color: "var(--body)" }}>{AD_FORMAT_LABEL[ad.creative_format || "unknown"]}{ad.body && ` · ${ad.body}`}</div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] mt-2" style={{ color: "var(--mute)" }}>
             <span>{AD_SOURCE_LABEL[ad.source || ""] || ad.source || "广告库"}</span>
             {ad.duplicate_count && ad.duplicate_count > 1 && <span>相同文案 {ad.duplicate_count} 条</span>}
@@ -983,7 +990,8 @@ function AdDetailModal({ ad, onClose }: { ad: MarketingAd | null; onClose: () =>
           </div>
           <Badge tone={normalizeAdStatus(ad.status || ad.lifecycle) === "active" ? "positive" : "warning"}>{adStatusLabel(normalizeAdStatus(ad.status || ad.lifecycle))}</Badge>
         </div>
-        {(ad.thumbnail_url || ad.media_url) && <img src={ad.thumbnail_url || ad.media_url} alt="广告素材预览" className="w-full max-h-64 object-contain rounded-md" style={{ background: "var(--bg-soft)", border: "1px solid var(--hairline)" }} />}
+        {ad.video_url && /^https?:\/\//i.test(ad.video_url) && <a href={ad.video_url} target="_blank" rel="noreferrer" className="text-[13px] underline">查看视频素材 ↗</a>}
+        {(ad.thumbnail_url || (!ad.video_url && ad.media_url)) && <img src={ad.thumbnail_url || ad.media_url} alt="广告素材预览" className="w-full max-h-64 object-contain rounded-md" style={{ background: "var(--bg-soft)", border: "1px solid var(--hairline)" }} />}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <MiniMetric label="持续天数" value={duration !== undefined ? `${duration} 天` : "—"} />
           <MiniMetric label="投放稳定度" value={score !== undefined ? `${Math.round(score)}/100` : "—"} />
@@ -1008,15 +1016,6 @@ function AdDetailModal({ ad, onClose }: { ad: MarketingAd | null; onClose: () =>
 
 function MiniMetric({ label, value }: { label: string; value: string }) {
   return <div className="rounded-md p-2.5" style={{ background: "var(--bg-soft)", border: "1px solid var(--hairline)" }}><div className="text-[11px]" style={{ color: "var(--mute)" }}>{label}</div><div className="text-[15px] font-semibold mt-0.5" style={{ color: "var(--ink)" }}>{value}</div></div>;
-}
-
-function countAds(ads: MarketingAd[], status: string) {
-  return ads.filter((ad) => normalizeAdStatus(ad.status || ad.lifecycle) === status).length;
-}
-
-function averageDuration(ads: MarketingAd[]) {
-  const values = ads.map((ad) => ad.duration_days ?? ad.active_days).filter((value): value is number => typeof value === "number");
-  return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
 }
 
 function adDuration(ad: MarketingAd) {
