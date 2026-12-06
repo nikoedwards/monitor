@@ -13,6 +13,7 @@ from ...fetchers import FetchError, fetch_json, fetch_json_post, fetch_page
 from ...util import amazon_market, canonical_url, clean_text, extract_asin, host_key, normalize_url
 from ..base import CollectionBatch
 from . import sellersprite_key
+from .base import OTHER_PRODUCT_ID
 from .dtc import _is_type, _iter_nodes
 
 
@@ -351,7 +352,8 @@ def _record(brand_id, listing, channel, row):
         basis = "\n".join([listing.get("asin") or canonical_url(url), author, str(row.get("date") or ""), body])
         rid = hashlib.sha256(basis.encode()).hexdigest()
     rating = re.search(r"[0-5](?:[.,]\d+)?", str(row.get("rating") or ""))
-    return dict(brand_id=brand_id, link_id=listing.get("link_id"), product_id=listing.get("product_id"),
+    return dict(brand_id=brand_id, link_id=listing.get("link_id"),
+                product_id=None if listing.get("product_id") == OTHER_PRODUCT_ID else listing.get("product_id"),
                 external_id=f"{brand_id}:{host_key(url)}:{rid}", dimension="voc", data_type="product_review",
                 channel=channel, platform=listing.get("platform") or channel, body=body, title=row.get("title") or "",
                 author=author, url=row.get("url") or url, occurred_at=date, region=listing.get("marketplace"),

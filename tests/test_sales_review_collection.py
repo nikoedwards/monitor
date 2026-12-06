@@ -169,4 +169,3 @@ class SalesReviewTests(unittest.TestCase):
         fetch.side_effect = result
         refs = ScrapeAmazonProvider().expand(None, {"url": "amazon.com/s?me=A"})
         self.assertEqual(["B000000001", "B000000002", "B000000003"], [r.asin for r in refs])
-
