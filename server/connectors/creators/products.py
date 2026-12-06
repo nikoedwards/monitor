@@ -182,17 +182,11 @@ def match_record_to_products(record: dict, products: list[dict]) -> list[dict]:
     # English copy can render a catalog name as "Brand’s Model".
     if re.search(r"['’]s\s", caption):
         text += " " + re.sub(r"['’]s(?=\s)", "", caption)
+    # Only the quoted caption text can substantiate a match. Provider queries,
+    # nested collection evidence and previous product attributions are derived.
     if isinstance(raw, dict):
-        # Search queries are discovery metadata, not proof that the returned
-        # content actually mentions a product. Keep provider-derived content
-        # fields available while excluding query bookkeeping from attribution.
-        raw = {
-            key: value
-            for key, value in raw.items()
-            if key not in {"query", "matched_queries", "search_query", "discovery_query", "keywords", "official_account_brand"}
-        }
-    if raw:
-        text = f"{text} {_normal(json.dumps(raw, ensure_ascii=False))}"
+        cues = raw.get("transcript_matches") or []
+        text += " " + _normal(" ".join(str(cue.get("text") or "") for cue in cues if isinstance(cue, dict)))
 
     matches: list[dict] = []
     for product in products:

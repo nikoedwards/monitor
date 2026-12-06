@@ -127,8 +127,8 @@ export default function Marketing() {
     }
   }, [brandId]);
   useEffect(() => {
-    if (view !== "channel" || channel !== "media") setSelectedPublication(null);
-  }, [view, channel]);
+    setSelectedPublication(null);
+  }, [view, channel, brandId]);
   useEffect(() => {
     setSocialPlatform("all");
     setInstagramId("");
@@ -214,6 +214,12 @@ export default function Marketing() {
         />
       </div>
 
+      {isSocial && platform === undefined && <div aria-label="所选时段各平台内容量" className="flex flex-wrap gap-2 text-sm">
+        {Array.from(new Set<string>([...links.filter(link => link.status === "active").map(link => link.platform || ""), ...(summary.by_platform || []).map((row: {platform: string}) => row.platform)])).filter(Boolean).sort().map(key => {
+          const count = summary.by_platform?.find((row: {platform: string}) => row.platform === key)?.total || 0;
+          return <button key={key} className="rounded-md border px-3 py-1" onClick={() => setSocialPlatform(key)}>{PLATFORM_LABEL[key] || key} · {count} 条</button>;
+        })}
+      </div>}
       {isSocial && <div className="flex flex-wrap items-center gap-4 text-sm">
         <label>平台 <select className="h-8 rounded-md border border-[var(--hairline)] bg-[var(--bg-soft)] px-2" value={socialPlatform} onChange={(event) => { setSocialPlatform(event.target.value); setInstagramId(""); }}>
           <option value="all">全部平台</option>

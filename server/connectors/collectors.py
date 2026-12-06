@@ -139,9 +139,15 @@ def collect_google_news(conn: sqlite3.Connection, brand: dict) -> list[dict]:
     payloads: list[dict] = []
     seen_items: set[str] = set()
     queries = brand_queries(brand)
+    # Qualify ambiguous primary names at discovery as well as at admission.
+    scoped = {"bee": '"Bee" ("wearable" OR "personal AI" OR "Bee Computer")',
+              "friend": '"Friend" ("AI pendant" OR "AI companion" OR "Avi Schiffmann")',
+              "omi": '"Omi" ("wearable" OR "Based Hardware" OR "pendant")',
+              "comu": '("Comulytic" OR "Comu Note Pro" OR "Comu Action Pro" OR "Comu AI")',
+              "pocket ai": '("HeyPocket" OR "Pocket AI") ("recorder" OR "meeting notes")'}
     for query in queries:
         try:
-            raw = fetch_bytes(_google_news_url(query), accept="application/rss+xml,application/xml", timeout=18)
+            raw = fetch_bytes(_google_news_url(scoped.get(query.casefold(), query)), accept="application/rss+xml,application/xml", timeout=18)
         except FetchError:
             continue
         for item in parse_rss(raw, limit=GOOGLE_NEWS_RESULT_LIMIT):

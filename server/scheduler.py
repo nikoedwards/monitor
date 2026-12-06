@@ -378,7 +378,9 @@ def start_scheduler() -> None:
             time.sleep(SCHEDULER_STARTUP_DELAY_SECONDS)
         target()
 
+    from .creator_brand_review import review_loop
     for target, name in (
+        (review_loop, "monitor-creator-review"),
         (_social_loop, "monitor-social"),
         (_collection_loop, "monitor-collections"),
         (_web_snapshot_loop, "monitor-web-snapshots"),

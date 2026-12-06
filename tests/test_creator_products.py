@@ -233,7 +233,7 @@ class CreatorProductAttributionTests(unittest.TestCase):
             payloads = _collect_platform(self.conn, brand, "youtube")
         self.assertEqual(["brand-1:youtube:relevant"], [item["external_id"] for item in payloads])
 
-    def test_flat_search_keyword_hit_is_kept_without_watch_page_metadata(self):
+    def test_flat_search_query_without_visible_brand_evidence_is_hidden(self):
         class FakeProvider:
             def collect(self, conn, brand, search_queries):
                 return [CreatorPost(
@@ -252,8 +252,7 @@ class CreatorProductAttributionTests(unittest.TestCase):
         brand = {"id": "brand-1", "name": "Comu", "monitoring_keywords": ["Comulytic"]}
         with patch("server.connectors.creators.runner.pick_provider", return_value=FakeProvider()):
             payloads = _collect_platform(self.conn, brand, "youtube")
-        self.assertEqual(["brand-1:youtube:flat-hit"], [item["external_id"] for item in payloads])
-        self.assertFalse(payloads[0]["metrics"]["is_collab"])
+        self.assertEqual([], list(payloads))
 
     def test_catalog_brand_requires_product_or_explicit_disambiguated_search_evidence(self):
         class FakeProvider:

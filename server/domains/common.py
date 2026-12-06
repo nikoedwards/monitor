@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from ..db import db as _db
 from ..app_identity import app_record_allowed, configured_app_ids
+from ..brand_identity import PROFILES, creator_visible, profile
 from ..records import record_to_dict
 from ..relevance import (
     comu_search_candidate,
@@ -149,7 +150,7 @@ def query_records(conn: sqlite3.Connection, filters: dict, limit: int = 200, *,
                 continue
         if (
             row["source_id"] in {"google_news", "reddit_search"}
-            or (row["dimension"] == "marketing" and row["channel"] in {"media", "social", "creators", "community"})
+            or (row["dimension"] == "marketing" and row["channel"] in {"media", "social", "creators", "community", "ads"})
         ):
             try:
                 raw = json.loads(row["raw_json"] or "{}")
@@ -162,6 +163,8 @@ def query_records(conn: sqlite3.Connection, filters: dict, limit: int = 200, *,
                 brand_names[brand_id] = brand_configs[brand_id].get("name") or ""
             relevance_record = {
                 "source_id": row["source_id"],
+                "author": row["author"],
+                "metrics": json.loads(row["metrics_json"] or "{}") if row["channel"] == "ads" else {},
                 "dimension": row["dimension"],
                 "channel": row["channel"],
                 "raw": raw,
@@ -175,7 +178,7 @@ def query_records(conn: sqlite3.Connection, filters: dict, limit: int = 200, *,
                     continue
                 if reddit_search_record_is_relevant(relevance_record, brand_name):
                     continue
-            if row["dimension"] == "marketing" and row["channel"] in {"media", "social", "creators", "community"}:
+            if row["dimension"] == "marketing" and row["channel"] in {"media", "social", "creators", "community", "ads"}:
                 allowed, _reason = marketing_payload_relevance(
                     {**relevance_record, "brand_id": brand_id},
                     brand_configs.get(brand_id) or {"name": brand_name or ""},
@@ -235,7 +238,11 @@ def query_records(conn: sqlite3.Connection, filters: dict, limit: int = 200, *,
                     or raw.get("matched_queries")
                     or raw.get("collection_evidence")
                 )
-                if has_collection_metadata and not _creator_record_is_relevant(
+                key = profile(creator_brands.get(brand_id) or {})
+                if key in PROFILES:
+                    if not creator_visible(key, item):
+                        continue
+                elif has_collection_metadata and not _creator_record_is_relevant(
                     raw=raw,
                     brand=creator_brands.get(brand_id) or {},
                     products=creator_products.get(brand_id, []),

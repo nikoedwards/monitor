@@ -33,9 +33,9 @@ TABLES = {
     # while deliberately leaving the credentials table out of the public list.
     "source_brand_runs": "SELECT * FROM source_brand_runs ORDER BY last_collect_at DESC",
     "sales_listings": "SELECT * FROM sales_listings ORDER BY updated_at DESC",
-    "ad_entities": "SELECT * FROM ad_entities ORDER BY last_seen_at DESC",
-    "ad_snapshots": "SELECT * FROM ad_snapshots ORDER BY observed_at DESC",
-    "ad_events": "SELECT * FROM ad_events ORDER BY event_at DESC",
+    "ad_entities": "SELECT * FROM visible_ad_entities ORDER BY last_seen_at DESC",
+    "ad_snapshots": "SELECT * FROM visible_ad_snapshots ORDER BY observed_at DESC",
+    "ad_events": "SELECT * FROM visible_ad_events ORDER BY event_at DESC",
     "market_share_snapshots": "SELECT * FROM market_share_snapshots ORDER BY snapshot_date DESC",
     "creators": "SELECT * FROM creators ORDER BY updated_at DESC",
     "record_product_matches": "SELECT * FROM record_product_matches ORDER BY updated_at DESC",

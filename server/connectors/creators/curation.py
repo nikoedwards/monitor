@@ -13,6 +13,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from urllib.parse import unquote, urlparse
 
+from ...brand_identity import PROFILES, creator_visible, profile
 from ...util import clean_text, new_id, utc_now
 
 CURATION_PLATFORMS = ("youtube", "instagram", "tiktok", "x")
@@ -117,6 +118,8 @@ def rebuild_candidates(conn: sqlite3.Connection, brand_id: str) -> dict:
         "SELECT * FROM records WHERE brand_id = ? AND channel = 'creators'",
         (brand_id,),
     ).fetchall()
+    brand = conn.execute("SELECT name FROM brands WHERE id=?", (brand_id,)).fetchone()
+    brand_key = profile(dict(brand)) if brand else ""
     product_matches = _record_products(conn, brand_id)
     aggregated: dict[tuple[str, str], dict] = {}
     record_payloads: list[tuple[tuple[str, str], sqlite3.Row, dict, dict, list[dict]]] = []
@@ -126,6 +129,8 @@ def rebuild_candidates(conn: sqlite3.Connection, brand_id: str) -> dict:
             continue
         metrics = _json(row["metrics_json"], {})
         raw = _json(row["raw_json"], {})
+        if brand_key in PROFILES and not creator_visible(brand_key, {**dict(row), "raw": raw}):
+            continue
         handle = clean_text(metrics.get("author_handle")) or clean_text(row["author"])
         key = identity_key(platform, handle, metrics.get("author_url") or row["url"], row["author"])
         if not key:
@@ -258,6 +263,10 @@ def rebuild_candidates(conn: sqlite3.Connection, brand_id: str) -> dict:
                 ),
             )
             evidence_count += 1
+    conn.execute("UPDATE creator_candidates SET post_count=0, collab_count=0, sponsored_count=0, total_views=0, "
+                 "total_engagement=0, evidence_count=0 WHERE brand_id=? AND discovery_source='collected' AND "
+                 "NOT EXISTS (SELECT 1 FROM creator_candidate_evidence e WHERE e.candidate_id=creator_candidates.id)",
+                 (brand_id,))
     return {"records": len(rows), "candidates": len(aggregated), "evidence": evidence_count}
 
 
@@ -362,7 +371,7 @@ def _scope_rows(
     review_status: str | None = None,
     q: str | None = None,
 ) -> list[dict]:
-    clauses = ["c.brand_id = ?"]
+    clauses = ["c.brand_id = ?", "(c.discovery_source != 'collected' OR c.post_count > 0)"]
     params: list = [brand_id]
     if platform and platform != "all":
         clauses.append("c.platform = ?")

@@ -656,6 +656,18 @@ SELECT * FROM linkedin_activities WHERE verified = 1;
 
 # Indexes are created after additive migrations so they can reference
 # columns that may have only just been added to a legacy database.
+SCHEMA += """
+CREATE TABLE IF NOT EXISTS hidden_marketing_ads (
+  entity_id TEXT PRIMARY KEY REFERENCES ad_entities(id) ON DELETE CASCADE
+);
+CREATE VIEW IF NOT EXISTS visible_ad_entities AS
+  SELECT * FROM ad_entities a WHERE NOT EXISTS (SELECT 1 FROM hidden_marketing_ads h WHERE h.entity_id=a.id);
+CREATE VIEW IF NOT EXISTS visible_ad_events AS
+  SELECT * FROM ad_events a WHERE NOT EXISTS (SELECT 1 FROM hidden_marketing_ads h WHERE h.entity_id=a.entity_id);
+CREATE VIEW IF NOT EXISTS visible_ad_snapshots AS
+  SELECT * FROM ad_snapshots a WHERE NOT EXISTS (SELECT 1 FROM hidden_marketing_ads h WHERE h.entity_id=a.entity_id);
+"""
+
 INDEXES = """
 CREATE INDEX IF NOT EXISTS idx_records_brand ON records(brand_id);
 CREATE INDEX IF NOT EXISTS idx_records_dimension ON records(dimension, channel);
@@ -886,6 +898,10 @@ def init_db() -> None:
         _repair_linkedin_people(conn)
         from .instagram_accounts import seed_plaud_accounts
         seed_plaud_accounts(conn)
+        from .brand_sources import reconcile_marketing_sources
+        reconcile_marketing_sources(conn)
+        from .brand_sources import review_legacy_ads
+        review_legacy_ads(conn)
 
 
 def _repair_linkedin_people(conn: sqlite3.Connection) -> None:

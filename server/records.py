@@ -286,6 +286,7 @@ def upsert_ad_observation(conn: sqlite3.Connection, payload: dict) -> dict | Non
              json.dumps(stored_platforms, ensure_ascii=False), json.dumps(stored_links, ensure_ascii=False),
              json.dumps(merged_raw, ensure_ascii=False), observed_at, now, entity_id),
         )
+    conn.execute("DELETE FROM hidden_marketing_ads WHERE entity_id=?", (entity_id,))
     conn.execute(
         """INSERT OR IGNORE INTO ad_snapshots
         (id, entity_id, brand_id, observed_at, observed_date, active_status, started_at,

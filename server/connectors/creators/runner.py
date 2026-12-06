@@ -11,6 +11,7 @@ import json
 import re
 import sqlite3
 
+from ...brand_identity import PROFILES, content_text, creator_visible, identity_level, profile
 from ...util import clean_text, new_id, utc_now
 from ..collectors import brand_queries
 from ..base import CollectionBatch
@@ -191,8 +192,9 @@ def _collect_platform(conn: sqlite3.Connection, brand: dict, platform: str) -> l
     signals = brand_signals(brand)
     source_id = PLATFORM_SOURCE.get(platform, platform)
     payloads = CollectionBatch(status=getattr(posts, "status", "ok"), error=getattr(posts, "error", ""))
+    key = profile(brand)
+    ai_available = None
     for post in posts:
-        trusted_search_hit = _has_trusted_creator_search_hit(post.raw, brand, product_queries)
         collab = detect_collaboration(f"{post.title} {post.body}", brand, signals)
         product_matches = match_record_to_products(
             {
@@ -209,7 +211,15 @@ def _collect_platform(conn: sqlite3.Connection, brand: dict, platform: str) -> l
         if transcript_hit and not collab["is_collab"]:
             mentions = {clean_text(item.get("matched_text") or item.get("matched_query")) for item in transcript_matches if isinstance(item, dict)}
             collab = {**collab, "is_collab": True, "collab_type": "transcript", "mentions": sorted(item for item in mentions if item)}
-        if not _creator_record_is_relevant(
+        if key in PROFILES:
+            candidate = {"title": post.title, "body": post.body, "raw": post.raw}
+            level = identity_level(key, content_text(candidate))
+            if level == "ambiguous" and ai_available is None:
+                from ...ai import is_configured
+                ai_available = is_configured(conn)
+            if (post.raw or {}).get("official_account_brand") or level == "absent" or (level == "ambiguous" and not ai_available):
+                continue
+        elif not _creator_record_is_relevant(
             raw=post.raw,
             brand=brand,
             products=products,
@@ -267,8 +277,14 @@ def rebuild_roster(conn: sqlite3.Connection, brand_id: str) -> int:
         (brand_id,),
     ).fetchall()
 
+    brand_row = conn.execute("SELECT name FROM brands WHERE id = ?", (brand_id,)).fetchone()
+    brand_key = profile(dict(brand_row)) if brand_row else ""
     agg: dict[tuple[str, str], dict] = {}
     for row in rows:
+        if brand_key in PROFILES:
+            record = {**dict(row), "raw": json.loads(row["raw_json"] or "{}")}
+            if not creator_visible(brand_key, record):
+                continue
         try:
             metrics = json.loads(row["metrics_json"] or "{}")
         except (TypeError, ValueError):

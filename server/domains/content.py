@@ -31,7 +31,7 @@ router = APIRouter(prefix="/api", tags=["content"])
 _LEGACY_FIXED_PUBLICATION_TRAFFIC = {25_000, 80_000, 220_000, 500_000, 1_500_000, 5_000_000}
 _MARKETING_OVERVIEW_CACHE: dict[tuple, tuple[float, dict]] = {}
 _MARKETING_SUMMARY_TTL_SECONDS = 24 * 60 * 60
-_MARKETING_REPORT_PREFIX = "marketing-overview:v3:"
+_MARKETING_REPORT_PREFIX = "marketing-overview:v4:"
 
 VOC_SOURCE_CATALOG = (
     {"key": "sales_reviews", "label": "销售渠道评论", "description": "Amazon、独立站等销售平台的商品评论"},
@@ -853,7 +853,7 @@ def marketing_ads(brand_id: str | None = None, days: int = 30, start_date: str |
     order = "last_seen_at DESC, id"
     if sort in {"duration", "score"}:
         order = "julianday(COALESCE(stopped_at, last_seen_at)) - julianday(started_at) DESC, " + order
-    query = f"SELECT * FROM ad_entities WHERE {' AND '.join(where)} ORDER BY {order}"
+    query = f"SELECT * FROM visible_ad_entities WHERE {' AND '.join(where)} ORDER BY {order}"
     cap = max(1, min(limit, 1000))
     if creative_format == "all":
         query += " LIMIT ?"
@@ -891,15 +891,15 @@ def marketing_ads(brand_id: str | None = None, days: int = 30, start_date: str |
 @router.get("/marketing/ads-summary")
 def marketing_ads_summary(brand_id: str | None = None, days: int = 30, start_date: str | None = None, end_date: str | None = None, conn: sqlite3.Connection = Depends(get_conn)):
     start, end = resolve_window(days, start_date, end_date)
-    rows = conn.execute("SELECT * FROM ad_entities WHERE brand_id = ? AND date(first_seen_at) <= date(?) AND date(COALESCE(stopped_at, last_seen_at)) >= date(?) ORDER BY last_seen_at DESC", (brand_id, end, start)).fetchall()
+    rows = conn.execute("SELECT * FROM visible_ad_entities WHERE brand_id = ? AND date(first_seen_at) <= date(?) AND date(COALESCE(stopped_at, last_seen_at)) >= date(?) ORDER BY last_seen_at DESC", (brand_id, end, start)).fetchall()
     ads = [_ad_entity_dict(row) for row in rows]
     active = [a for a in ads if a.get("active_status") == "active"]
     durations = [a["duration_days"] for a in ads if a.get("duration_days") is not None]
-    daily = [dict(row) for row in conn.execute("SELECT observed_date AS date, COUNT(*) AS total, SUM(CASE WHEN active_status = 'active' THEN 1 ELSE 0 END) AS active FROM ad_snapshots WHERE brand_id = ? AND date(observed_date) BETWEEN date(?) AND date(?) GROUP BY observed_date ORDER BY observed_date", (brand_id, start, end)).fetchall()]
+    daily = [dict(row) for row in conn.execute("SELECT observed_date AS date, COUNT(*) AS total, SUM(CASE WHEN active_status = 'active' THEN 1 ELSE 0 END) AS active FROM visible_ad_snapshots WHERE brand_id = ? AND date(observed_date) BETWEEN date(?) AND date(?) GROUP BY observed_date ORDER BY observed_date", (brand_id, start, end)).fetchall()]
     new_by_day = Counter(str(a.get("first_seen_at") or "")[:10] for a in ads)
     stopped_by_day = Counter(str(a.get("stopped_at") or "")[:10] for a in ads if a.get("stopped_at"))
     for point in daily: point["new"] = new_by_day.get(point.get("date"), 0); point["stopped"] = stopped_by_day.get(point.get("date"), 0)
-    events = conn.execute("SELECT event_type, event_at, COUNT(*) AS total FROM ad_events WHERE brand_id = ? AND date(event_at) BETWEEN date(?) AND date(?) GROUP BY event_type, event_at ORDER BY event_at DESC LIMIT 8", (brand_id, start, end)).fetchall()
+    events = conn.execute("SELECT event_type, event_at, COUNT(*) AS total FROM visible_ad_events WHERE brand_id = ? AND date(event_at) BETWEEN date(?) AND date(?) GROUP BY event_type, event_at ORDER BY event_at DESC LIMIT 8", (brand_id, start, end)).fetchall()
     return {"total": len(ads), "active": len(active), "active_ads": len(active), "inactive": len(ads)-len(active), "stopped_ads": len(ads)-len(active), "new_ads": sum(1 for a in ads if str(a.get("first_seen_at") or "")[:10] >= start), "avg_duration_days": round(sum(durations)/len(durations), 1) if durations else None, "avg_lifetime_days": round(sum(durations)/len(durations), 1) if durations else None, "persistence_score": round(sum(a.get("persistence_score", 0) for a in ads)/len(ads), 1) if ads else 0, "evidence_level": "B" if any(a.get("evidence_level") == "B" for a in ads) else "C", "by_source": [{"source": k, "source_id": k, "total": v} for k,v in Counter(a.get("source") or "unknown" for a in ads).most_common()], "by_platform": [{"platform": k, "total": v} for k,v in Counter(a.get("platform") or "unknown" for a in ads).most_common()], "by_page": [{"page_name": k, "total": v} for k,v in Counter(a.get("page_name") or "unknown" for a in ads).most_common(12)], "by_status": [{"status": "active", "total": len(active)}, {"status": "stopped", "total": len(ads)-len(active)}], "alerts": [{"id": f"{r['event_type']}-{r['event_at']}", "type": r["event_type"], "title": f"{r['event_type']} {r['total']} 条", "detail": "来自广告库的生命周期或素材变化事件", "detected_at": r["event_at"]} for r in events], "trend": daily, "start_date": start, "end_date": end}
 
 
@@ -1145,16 +1145,28 @@ def _marketing_delta(current: object, previous: object) -> dict:
     }
 
 
-def _marketing_status(conn: sqlite3.Connection, brand_id: str, has_data: bool) -> str:
+def _marketing_status(conn: sqlite3.Connection, brand_id: str, channel: str, has_data: bool) -> str:
     if has_data:
         return "ready"
     try:
         configured = conn.execute(
-            "SELECT COUNT(*) AS c FROM links WHERE brand_id = ? AND dimension = 'marketing'",
-            (brand_id,),
+            "SELECT COUNT(*) AS c FROM links WHERE brand_id = ? AND dimension = 'marketing' AND channel = ? AND status = 'active'",
+            (brand_id, channel),
         ).fetchone()["c"]
     except sqlite3.OperationalError:
         configured = 0
+    if not configured:
+        sources = {"media": ("google_news",), "ads": ("google_ads", "meta_ads"),
+                   "community": ("reddit_search", "community_site"),
+                   "creators": ("youtube_search", "instagram_listening", "tiktok_listening", "x_search")}
+        source_ids = sources.get(channel, ())
+        if source_ids:
+            slots = ",".join("?" for _ in source_ids)
+            try:
+                configured = conn.execute(f"SELECT 1 FROM source_brand_runs WHERE brand_id=? AND source_id IN ({slots}) LIMIT 1",
+                                          (brand_id, *source_ids)).fetchone()
+            except sqlite3.OperationalError:
+                pass
     return "configured_no_data" if configured else "empty"
 
 
@@ -1173,7 +1185,7 @@ def _marketing_channel_snapshot(conn: sqlite3.Connection, brand_id: str, channel
     replies = sum(1 for record in records if record.get("data_type") == "community_reply")
     last_data_at = max((record.get("occurred_at") or "" for record in records), default=None)
     base = {
-        "status": _marketing_status(conn, brand_id, bool(records)),
+        "status": _marketing_status(conn, brand_id, channel, bool(records)),
         "total": len(records),
         "posts": posts,
         "replies": replies,
@@ -1239,7 +1251,7 @@ def _marketing_channel_snapshot(conn: sqlite3.Connection, brand_id: str, channel
 def _marketing_ads_snapshot(conn: sqlite3.Connection, brand_id: str, start: str, end: str, *, with_examples: bool = False) -> dict:
     try:
         rows = conn.execute(
-            "SELECT * FROM ad_entities WHERE brand_id = ? AND date(first_seen_at) <= date(?) AND date(COALESCE(stopped_at, last_seen_at)) >= date(?) ORDER BY last_seen_at DESC",
+            "SELECT * FROM visible_ad_entities WHERE brand_id = ? AND date(first_seen_at) <= date(?) AND date(COALESCE(stopped_at, last_seen_at)) >= date(?) ORDER BY last_seen_at DESC",
             (brand_id, end, start),
         ).fetchall()
     except sqlite3.OperationalError:
@@ -1249,14 +1261,14 @@ def _marketing_ads_snapshot(conn: sqlite3.Connection, brand_id: str, start: str,
     new_ads = sum(1 for row in ads if start <= (row.get("first_seen_at") or "")[:10] <= end)
     stopped_ads = sum(1 for row in ads if start <= (row.get("stopped_at") or "")[:10] <= end)
     changed_ads = conn.execute(
-        """SELECT COUNT(DISTINCT entity_id) FROM ad_events
+        """SELECT COUNT(DISTINCT entity_id) FROM visible_ad_events
            WHERE brand_id = ? AND event_type = 'creative_changed'
            AND event_at >= ? AND event_at < date(?, '+1 day')""",
         (brand_id, start, end),
     ).fetchone()[0]
     try:
         daily_rows = conn.execute(
-            "SELECT observed_date AS date, COUNT(*) AS total, SUM(CASE WHEN active_status = 'active' THEN 1 ELSE 0 END) AS active FROM ad_snapshots WHERE brand_id = ? AND date(observed_date) BETWEEN date(?) AND date(?) GROUP BY observed_date ORDER BY observed_date",
+            "SELECT observed_date AS date, COUNT(*) AS total, SUM(CASE WHEN active_status = 'active' THEN 1 ELSE 0 END) AS active FROM visible_ad_snapshots WHERE brand_id = ? AND date(observed_date) BETWEEN date(?) AND date(?) GROUP BY observed_date ORDER BY observed_date",
             (brand_id, start, end),
         ).fetchall()
         trend = [dict(row) for row in daily_rows]
@@ -1268,7 +1280,7 @@ def _marketing_ads_snapshot(conn: sqlite3.Connection, brand_id: str, start: str,
         point["new"] = starts[point["date"]]
         point["stopped"] = stops[point["date"]]
     result = {
-        "status": _marketing_status(conn, brand_id, bool(ads)),
+        "status": _marketing_status(conn, brand_id, "ads", bool(ads)),
         "total_ads": len(ads), "active_ads": len(active), "new_ads": new_ads,
         "stopped_ads": stopped_ads, "changed_ads": changed_ads, "trend": trend,
         "last_data_at": max((row.get("last_seen_at") or "" for row in ads), default=None),
@@ -1278,7 +1290,7 @@ def _marketing_ads_snapshot(conn: sqlite3.Connection, brand_id: str, start: str,
         samples = conn.execute(
             """WITH copies AS (SELECT MAX(s.observed_date) AS occurred_at, s.creative_body AS body,
                       e.platform, e.snapshot_url AS url
-               FROM ad_snapshots s JOIN ad_entities e ON e.id = s.entity_id
+               FROM visible_ad_snapshots s JOIN visible_ad_entities e ON e.id = s.entity_id
                WHERE s.brand_id = ? AND s.observed_date BETWEEN ? AND ?
                      AND length(trim(s.creative_body)) > 0
                GROUP BY s.creative_body), ranked AS (

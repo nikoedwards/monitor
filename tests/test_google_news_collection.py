@@ -19,7 +19,7 @@ def _item(guid: str, published_at: datetime) -> dict:
         "guid": guid,
         "url": f"https://news.google.com/rss/articles/{guid}",
         "title": f"PLAUD story {guid}",
-        "description": "PLAUD media coverage",
+        "description": "PLAUD Note recorder media coverage",
         "source_name": "Example Media",
         "source_url": "https://example.com",
         "published_at": published_at.isoformat(),

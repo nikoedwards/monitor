@@ -44,7 +44,7 @@ def social_account_status(conn: sqlite3.Connection, brand_id: str | None = None)
         f"AND url IS NOT NULL AND url != '' {scope}",
         (brand_id,) if brand_id else (),
     ).fetchall()]
-    unavailable = [row for row in accounts if row["last_status"] in RETRY_STATUSES | {"unsupported", "worker_pending", "awaiting_source"}]
+    unavailable = [row for row in accounts if row["last_status"] in RETRY_STATUSES | {"unsupported", "worker_pending", "awaiting_source", "index_empty"}]
     successful = any(row["last_status"] in {"ok", "empty"} for row in accounts)
     status = "ok"
     if unavailable and successful:
@@ -813,6 +813,9 @@ def collect_social_accounts(conn: sqlite3.Connection, brand: dict, *, begin_writ
         if getattr(posts, "coverage", ""):
             summary = f"新增 {len(new_posts)} 条。" if new_posts else "已核对的结果暂无新增。"
             status = "ok" if new_posts else "empty"
+            if not posts and not posts.unresolved and "公开索引" in posts.coverage:
+                status = "index_empty"
+                summary = "公开索引暂未提供可核验的原帖。"
             if posts.unresolved:
                 summary += f"另有 {posts.unresolved} 条候选未能核对原文。"
                 status = "partial"

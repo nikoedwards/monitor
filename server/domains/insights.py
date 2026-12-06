@@ -150,7 +150,7 @@ def _marketing_module(conn: sqlite3.Connection, brand_id: str, start: str, end: 
             totals[key] += int(_number(metrics.get(key)))
     try:
         ads = conn.execute(
-            "SELECT * FROM ad_entities WHERE brand_id = ? AND date(first_seen_at) <= date(?) AND date(COALESCE(stopped_at, last_seen_at)) >= date(?)",
+            "SELECT * FROM visible_ad_entities WHERE brand_id = ? AND date(first_seen_at) <= date(?) AND date(COALESCE(stopped_at, last_seen_at)) >= date(?)",
             (brand_id, end, start),
         ).fetchall()
     except sqlite3.OperationalError:
@@ -437,8 +437,8 @@ def insights_summary(brand_id: str | None = None, dimension: str | None = None, 
     }.items() if value not in (None, "")}
     filter_key = json.dumps(filters, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     namespace = "insights-voc-v3" if dimension == "voc" else "insights"
-    if dimension == "marketing" and channel == "community":
-        namespace = "insights-community-v2"
+    if dimension == "marketing":
+        namespace = "insights-marketing-v3"
     elif channel == "creators" and dimension != "voc":
         namespace = "insights-creators-v2"
     cache_key = namespace + ":" + "|".join((brand_id or "", dimension or "", channel or "", start, end, filter_key))

@@ -151,7 +151,12 @@ def monitoring_status(
             "due": due_at <= now,
         })
         if social:
-            items[-1]["accounts"] = social["accounts"]
+            post_scope = " AND brand_id=?" if brand_id else ""
+            latest = dict(conn.execute(
+                "SELECT link_id,MAX(occurred_at) FROM records WHERE source_id='social_accounts' "
+                "AND link_id IS NOT NULL" + post_scope + " GROUP BY link_id", (brand_id,) if brand_id else ()
+            ).fetchall())
+            items[-1]["accounts"] = [{**a, "latest_post_at": latest.get(a["id"])} for a in social["accounts"]]
             if social["accounts"]:
                 items[-1]["last_status"] = social["status"]
                 items[-1]["last_error"] = social["error"]

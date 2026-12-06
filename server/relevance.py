@@ -5,6 +5,8 @@ import json
 import re
 from typing import Any
 
+from .brand_identity import PROFILES, advertiser_relevant, identity_level, profile
+
 
 _REDDIT_POST_RE = re.compile(r"/comments/([a-z0-9]+)(?:[/?#]|$)", re.I)
 _QUERY_PART_RE = re.compile(r"[A-Za-z0-9]+|[\u3400-\u9fff]+")
@@ -57,6 +59,14 @@ def google_news_match_evidence(
     We therefore fail closed unless the RSS title/summary visibly contains the
     triggering phrase or the brand's primary name.
     """
+    key = profile({"name": brand_name})
+    if key in PROFILES:
+        # RSS titles often end with " - Sacramento Bee"; publisher identity is
+        # not evidence that an article covers the wearable.
+        headline = title.rsplit(" - ", 1)[0]
+        visible_body = body.replace(title, headline)
+        if identity_level(key, f"{headline} {visible_body}") not in {"explicit", "contextual"}:
+            return None
     seen: set[str] = set()
     for candidate in (query, brand_name):
         candidate = str(candidate or "").strip()
@@ -116,6 +126,9 @@ def reddit_search_record_is_relevant(record: dict[str, Any], brand_name: str | N
         return False
     if not reddit_post_id(str(record.get("url") or "")):
         return False
+    key = profile({"name": brand_name})
+    if key in PROFILES and identity_level(key, f"{record.get('title') or ''} {record.get('body') or ''}") not in {"explicit", "contextual"}:
+        return False
     return query_match_evidence(
         query.strip(), str(record.get("title") or ""), str(record.get("body") or "")
     ) is not None
@@ -145,6 +158,11 @@ def marketing_payload_relevance(payload: dict[str, Any], brand: dict[str, Any] |
     if str(payload.get("dimension") or "") != "marketing":
         return True, "non_marketing"
     channel = str(payload.get("channel") or "").strip().lower()
+    if channel == "ads":
+        raw = _payload_raw(payload)
+        metrics = payload.get("metrics") or {}
+        return advertiser_relevant(profile(brand or {}), payload.get("author") or raw.get("page_name"),
+                                   payload.get("body"), raw, metrics.get("ad_creative_link_urls") or []), "advertiser_identity"
     if channel not in _MARKETING_CHANNELS:
         return True, "non_content_channel"
 
