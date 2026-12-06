@@ -224,6 +224,8 @@ function CreatorEvidenceDetails({ record }: { record: RecordItem }) {
   ].map((value) => locationLabels[value] || value)));
   const status = String(record.raw?.transcript_status || evidence.transcript_status || "");
   const note = String(evidence.analysis_note || "");
+  const review = record.raw?.brand_review_v1 as Record<string, unknown> | undefined;
+  const reviewQuote = review?.method === "ai" && review.relevant === true ? textValue(review.quote) : "";
   const variantTarget = matches.find((item) => item.match_rule === "automatic_caption_alias")?.matched_query;
   const scopeLabel = matches.length
     ? "局部字幕片段（可定位）"
@@ -241,6 +243,7 @@ function CreatorEvidenceDetails({ record }: { record: RecordItem }) {
         <span className="ml-2" style={{ color: "var(--accent)" }}>{evidenceSummary(evidence)}</span>
       </summary>
       <div className="space-y-2 px-2.5 pb-2.5 text-[12px] leading-relaxed" style={{ color: "var(--mute)" }}>
+        {reviewQuote && <div><span style={{ color: "var(--body)" }}>AI 确认品牌相关，原文依据：</span>“{reviewQuote}”</div>}
         {locations.length > 0 && <div><span style={{ color: "var(--body)" }}>命中位置：</span>{locations.join("、")}</div>}
         <div><span style={{ color: "var(--body)" }}>证据范围：</span>{scopeLabel}</div>
         {terms.length > 0 && <div><span style={{ color: "var(--body)" }}>命中词：</span>{terms.join("、")}</div>}

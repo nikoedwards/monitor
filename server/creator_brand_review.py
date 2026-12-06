@@ -28,6 +28,7 @@ def review_batch(conn, limit=16):
         WHERE r.channel='creators' AND lower(b.name) IN ({slots})
           AND json_valid(r.raw_json)
           AND COALESCE(json_extract(r.raw_json,'$.brand_review_v1.brand'),'') != lower(b.name)
+          AND COALESCE(json_extract(r.raw_json,'$.brand_review_retry_at'),0) <= unixepoch()
         ORDER BY r.occurred_at DESC, r.id LIMIT ?
     """, (*keys, limit)).fetchall()
     inputs, decisions = {}, {}
@@ -61,6 +62,9 @@ def review_batch(conn, limit=16):
             conn.execute("UPDATE records SET raw_json=json_set(raw_json,'$.brand_review_v1',json(?)) "
                          "WHERE id=? AND raw_json=? AND title IS ? AND body IS ?",
                          (json.dumps(decisions[row["id"]], ensure_ascii=False), row["id"], row["raw_json"], row["title"], row["body"]))
+        elif row["id"] in inputs:
+            conn.execute("UPDATE records SET raw_json=json_set(raw_json,'$.brand_review_retry_at',unixepoch()+1800) "
+                         "WHERE id=? AND raw_json=?", (row["id"], row["raw_json"]))
     return len(decisions)
 
 

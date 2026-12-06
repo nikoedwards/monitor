@@ -19,6 +19,7 @@ from ..relevance import comu_search_candidate
 router = APIRouter(prefix="/api/integrations", tags=["integrations"])
 
 TABLES = {
+    "marketing_coverage": "",
     "reddit_relevance_reviews": "",
     "records": "",
     "brands": "SELECT id, name, slug, is_competitor, is_primary, official_website, category, description, created_at, updated_at FROM brands ORDER BY name",
@@ -148,6 +149,26 @@ def query_dataset(
     if dataset not in TABLES:
         raise HTTPException(status_code=400, detail=f"Unsupported dataset. Choose one of: {', '.join(sorted(TABLES))}")
     requested = max(1, min(int(limit), 200))
+    if dataset == "marketing_coverage":
+        from .common import resolve_window
+        from .content import _marketing_ads_snapshot, _marketing_channel_snapshot
+        if not brand_id:
+            raise HTTPException(400, "marketing_coverage requires a brand_id")
+        start, end = resolve_window(7, start_date, end_date)
+        rows = []
+        for channel in ("media", "ads", "creators", "social", "community"):
+            snapshot = (_marketing_ads_snapshot(conn, brand_id, start, end) if channel == "ads"
+                        else _marketing_channel_snapshot(conn, brand_id, channel, start, end))
+            rows.append({"channel": channel, "total": snapshot.get("total", snapshot.get("total_ads")),
+                         "status": snapshot["status"], "latest": snapshot["last_data_at"]})
+        reviews = conn.execute("""
+            SELECT COALESCE(json_extract(raw_json,'$.brand_review_v1.method'),'pending') AS method,
+                   json_extract(raw_json,'$.brand_review_v1.relevant') AS relevant, COUNT(*) AS total
+            FROM records WHERE brand_id=? AND channel='creators' AND json_valid(raw_json)
+              AND substr(occurred_at,1,10) BETWEEN ? AND ? GROUP BY method,relevant
+        """, (brand_id, start, end)).fetchall()
+        return {"dataset":dataset, "brand_id":brand_id, "start_date":start, "end_date":end,
+                "rows": rows[:requested], "creator_reviews":[dict(row) for row in reviews]}
     if dataset == "reddit_relevance_reviews":
         clauses = ["r.source_id = 'reddit_search'", "lower(trim(b.name)) = 'comu'"]
         params = []
