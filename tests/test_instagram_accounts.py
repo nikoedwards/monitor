@@ -6,6 +6,7 @@ from fastapi import HTTPException
 
 from server.connectors.social import collect_social_accounts
 from server.db import SCHEMA
+from server.fetchers import FetchError
 from server.domains.brands import create_link, update_link
 from server.domains.content import list_records, marketing_summary
 from server.domains.insights import _summary_records
@@ -40,6 +41,30 @@ class InstagramAccountsTest(unittest.TestCase):
             create_link(LinkIn(brand_id="b", dimension="marketing", channel="social", platform="instagram",
                                url="https://www.instagram.com/PLAUD_SG/?ref=a"), self.conn)
         self.assertEqual(error.exception.status_code, 409)
+
+    @patch("server.connectors.social._public_social_posts", side_effect=FetchError("HTTP 429"))
+    @patch("server.connectors.social_api._get")
+    def test_discovery_fallback_verifies_media_and_refreshes_existing_records(self, get, public):
+        self.conn.executemany("INSERT INTO settings(key,value,updated_at) VALUES (?,?,'2026-12-06')",
+                              [("instagram_actor_id", "123"), ("meta_access_token", "test-only")])
+        media = {"id": "999", "username": "plaud_hk", "permalink": "https://www.instagram.com/p/BA/",
+                 "timestamp": "2026-12-01T11:00:00+0000", "caption": "Public post"}
+        account = {"username": "PLAUD_HK", "media": {"data": [media]}}
+        get.return_value = {"business_discovery": account}
+        link_id = self.links["plaud_hk"]
+        brand = {"id": "b", "_social_link_id": link_id, "_force_collect": True}
+        post, = collect_social_accounts(self.conn, brand)
+        self.assertEqual(post["external_id"], f"b:{link_id}:instagram:64")
+        self.assertEqual(post["raw"]["provider"], "instagram_business_discovery")
+        insert_record(self.conn, post)
+        self.assertFalse(collect_social_accounts(self.conn, brand))
+        for updates in [{"username": "other"}, {"permalink": "https://example.org/p/BA/"}, {"timestamp": ""}]:
+            account["media"]["data"] = [{**media, **updates}]
+            self.assertFalse(collect_social_accounts(self.conn, brand))
+            self.assertEqual(self.conn.execute("SELECT last_status FROM links WHERE id=?", (link_id,)).fetchone()[0], "blocked")
+        account["media"]["data"] = []
+        self.assertFalse(collect_social_accounts(self.conn, brand))
+        self.assertEqual(self.conn.execute("SELECT last_status FROM links WHERE id=?", (link_id,)).fetchone()[0], "blocked")
 
     def test_host_defers_browser_and_worker_applies_only_a_current_active_link(self):
         link_id = self.links["plaud_hk"]

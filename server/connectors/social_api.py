@@ -8,10 +8,12 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from ..fetchers import FetchError, fetch_json
+from ..instagram_accounts import profile_handle
 from ..util import clean_text
 from .creators import creator_credential
 from .creators.base import CreatorPost
 from .creators.x_api import XApiCreatorProvider
+from .public_social import _instagram_shortcode_id
 from .social_discovery import facebook_public_posts, indexed_public_posts, linkedin_public_posts
 
 
@@ -100,6 +102,43 @@ def _facebook_posts(handle, account_url, headers):
             occurred_at=datetime.fromisoformat(item["created_time"].replace("Z", "+00:00")).isoformat(),
             raw={"provider": "facebook_graph"},
         ))
+    return posts
+
+
+def instagram_discovery_posts(conn, account_url, actor_id):
+    handle = profile_handle(account_url)
+    if not handle or not re.fullmatch(r"[0-9]{1,32}", actor_id):
+        raise ValueError("请检查 Instagram 主页和已授权专业账号的数字 ID。")
+    token = creator_credential(conn, "meta_access_token") or creator_credential(conn, "facebook_access_token")
+    if not token:
+        raise AccountAPIError("needs_credential", "请在设置中填写有 Instagram Business Discovery 权限的 Meta 用户令牌。")
+    fields = "id,username,caption,permalink,timestamp,like_count,comments_count"
+    query = urlencode({"fields": f"business_discovery.username({handle}){{id,username,media.limit(12){{{fields}}}}}"})
+    response = _get(f"https://graph.facebook.com/v25.0/{actor_id}?{query}", {"Authorization": f"Bearer {token}"})
+    account = response.get("business_discovery") or {}
+    if str(account.get("username") or "").lower() != handle:
+        raise AccountAPIError("blocked", "Meta 未返回匹配的专业账号，请核实地区官网链接和账号类型。")
+    posts = []
+    for item in _items(account.get("media") or {}, "data"):
+        match = re.fullmatch(rf"https://(?:www\.)?instagram\.com/(?:{re.escape(handle)}/)?(?:p|reel|tv)/([A-Za-z0-9_-]+)/?", item.get("permalink") or "", re.I)
+        if not match or str(item.get("username") or "").lower() != handle:
+            continue
+        try:
+            published = datetime.fromisoformat(str(item.get("timestamp")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if published.tzinfo is None:
+            continue
+        body = clean_text(item.get("caption"))
+        posts.append(CreatorPost(
+            platform="instagram", external_id=_instagram_shortcode_id(match[1]) or match[1],
+            author=handle, author_handle=handle, author_url=account_url, url=item["permalink"],
+            title=body[:200], body=body, occurred_at=published.isoformat(),
+            likes=item.get("like_count"), comments=item.get("comments_count"),
+            raw={"provider": "instagram_business_discovery", "meta_media_id": item.get("id")},
+        ))
+    if not posts:
+        raise AccountAPIError("blocked", "Meta 未返回可验证作者、原帖链接和发布时间的媒体。")
     return posts
 
 

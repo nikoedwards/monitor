@@ -170,11 +170,14 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
         <div className="pt-2" style={{ borderTop: "1px solid var(--hairline)" }}>
           <div className="flex items-center gap-2 text-[13px] mb-2" style={{ color: "var(--mute)" }}>
-            Meta Ad Library：{data?.meta_configured ? <Badge tone="positive">API 已配置</Badge> : <Badge tone="positive">公开页面抓取</Badge>}
+            Meta 广告与社媒：{data?.meta_configured ? <Badge tone="positive">已保存令牌</Badge> : <Badge tone="positive">公开页面抓取</Badge>}
             {data?.meta_configured && data?.meta_key_hint && <span>当前：{data.meta_key_hint}</span>}
           </div>
           <Field label={data?.meta_configured ? "Access Token（已保存，留空表示不修改）" : "Access Token（可选，公开页面抓取无需填写）"} hint="广告监控可读取公开广告库。Facebook 主页默认检查公开索引；配置有主页读取权限的凭证后可使用 Graph API。">
             <Input type="password" value={form.meta_access_token || ""} onChange={(e) => set("meta_access_token", e.target.value)} placeholder="Meta Graph API access token" />
+          </Field>
+          <Field label="Instagram 专业账号 ID（可选）" hint="填写己方已关联 Facebook 公共主页的 Instagram 专业账号数字 ID，并在上方保存具有 Business Discovery 权限的 Meta 用户令牌。公开采集受限时，系统会通过此授权查询目标账号。清空 ID 可关闭。">
+            <Input inputMode="numeric" value={form.instagram_actor_id ?? data?.instagram_actor_id ?? ""} onChange={(e) => set("instagram_actor_id", e.target.value.trim())} />
           </Field>
         </div>
 

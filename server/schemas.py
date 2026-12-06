@@ -258,6 +258,7 @@ class SettingsIn(BaseModel):
     x_bearer_token: Optional[str] = None
     ensembledata_token: Optional[str] = None
     meta_access_token: Optional[str] = None
+    instagram_actor_id: Optional[str] = Field(default=None, pattern=r"^(?:[0-9]{1,32})?$")
     boss_cookie: Optional[str] = None
     linkedin_cookie: Optional[str] = None
     linkedin_access_token: Optional[str] = None

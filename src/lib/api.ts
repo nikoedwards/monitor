@@ -878,6 +878,7 @@ export interface LlmSettings {
   ensembledata_configured?: boolean;
   ensembledata_key_hint?: string;
   meta_configured?: boolean;
+  instagram_actor_id?: string;
   meta_key_hint?: string;
   boss_configured?: boolean;
   boss_key_hint?: string;

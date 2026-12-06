@@ -22,7 +22,7 @@ from .creators.base import CreatorPost
 from .base import CollectionBatch
 from ..media_cache import cache_social_cover
 from .public_social import InstagramWorkerPending, collect_instagram_public, collect_tiktok_public
-from .social_api import AccountAPIError, collect_api_account
+from .social_api import AccountAPIError, collect_api_account, instagram_discovery_posts
 
 SOURCE_ID = "social_accounts"
 UNSUPPORTED_PLATFORM_MESSAGE = {
@@ -758,7 +758,15 @@ def collect_social_accounts(conn: sqlite3.Connection, brand: dict, *, begin_writ
                 config = _link_config(link)
                 posts, channel_id = _youtube_posts(link["url"], config.get("youtube_channel_id") or "")
             elif platform in {"instagram", "tiktok"}:
-                posts = _public_social_posts(platform, link["url"])
+                try:
+                    posts = _public_social_posts(platform, link["url"])
+                except FetchError:
+                    if platform != "instagram":
+                        raise
+                    actor = conn.execute("SELECT value FROM settings WHERE key='instagram_actor_id'").fetchone()
+                    if not actor or not actor["value"]:
+                        raise
+                    posts = instagram_discovery_posts(conn, link["url"], actor["value"])
             elif platform in {"x", "facebook", "linkedin"}:
                 posts = collect_api_account(conn, platform, link["url"], link["id"], brand.get("official_website") or "")
             else:
