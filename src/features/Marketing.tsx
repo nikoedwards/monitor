@@ -9,7 +9,7 @@ import { CreatorSourceStatus } from "../components/CreatorSourceStatus";
 import { CreatorCollectionLogic } from "../components/CreatorCollectionLogic";
 import { TimeRangePicker } from "../components/TimeRangePicker";
 import { ExecutiveMarketingSummary, SmartSummary } from "../components/SmartSummary";
-import { useAds, useAdsSummary, useMarketingOverview, useMarketingSummary, useLinks, useRecords } from "../lib/hooks";
+import { useAds, useAdsSummary, useBrands, useMarketingOverview, useMarketingSummary, useLinks, useRecords } from "../lib/hooks";
 import { instagramAccountName } from "../lib/instagram";
 import type { MarketingAd, MarketingAdsSummary } from "../lib/api";
 import { useTimeRange, rangeParams } from "../lib/timeRange";
@@ -78,6 +78,7 @@ const COMMUNITY_CRAWL_NOTE = (
 
 export default function Marketing() {
   const { brandId } = useParams();
+  const { data: brands } = useBrands();
   const [range] = useTimeRange();
   const [view, setView] = useState<"overview" | "channel">("overview");
   const [channel, setChannel] = useState("community");
@@ -359,6 +360,10 @@ export default function Marketing() {
         <SmartSummary brandId={brandId} dimension="marketing" channel={activeChannel} range={range} filters={{ platform, link_id: linkId, platforms: isCommunity && hidden.size ? (() => { const visible = (summary?.by_platform || []).map((item: any) => item.platform).filter((item: string) => item && !hidden.has(item)); return visible.length ? visible : ["__none__"]; })() : undefined, publication_domain: selectedPublication?.domain, publication_name: selectedPublication?.name }} />
       </Card>}
 
+      {isCommunity && brands?.some(brand => brand.id === brandId && brand.name.trim().toLowerCase() === "comu") && (
+        <RedditReviewQueue brandId={brandId!} dates={rangeParams(range)} />
+      )}
+
       <Card>
         <SectionTitle title={view === "channel" ? `${channelName}内容流` : "营销内容流"} subtitle={isCommunity ? "勾选上方来源可在此显示/隐藏对应内容" : "按渠道筛选的真实采集内容"} />
         {recordsLoading ? <Spinner /> : recordsError && !records.length ? (
@@ -386,6 +391,34 @@ export default function Marketing() {
       />
     </div>
   );
+}
+
+function RedditReviewQueue({ brandId, dates }: { brandId: string; dates: ReturnType<typeof rangeParams> }) {
+  const [open, setOpen] = useState(false);
+  const { data: posts = [], isLoading, isError, refetch } = useRecords({
+    brand_id: brandId, channel: "community", source_id: "reddit_search", reddit_review_queue: true,
+    ...dates, limit: 1000,
+  }, open);
+  return <Card>
+    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="font-medium">
+      {open ? "收起" : "查看"} Reddit 全站提及复审记录
+    </button>
+    {open && <div className="mt-3 space-y-3 text-sm">
+      <p style={{ color: "var(--mute)" }}>社群声量仅计入 AI 确认相关的全站提及。以下候选帖可查看原文和判断依据。</p>
+      {isLoading ? <Spinner /> : isError ? <Button onClick={() => void refetch()}>加载失败，重试</Button>
+        : !posts.length ? <p>当前时段没有待审、存疑或已排除的候选帖。</p>
+        : posts.map(post => {
+          const review = post.raw?.comu_review as { status?: string; reason?: string; quote?: string } | undefined;
+          const status = review?.status === "rejected" ? "已排除" : review?.status === "uncertain" ? "证据不足" : "待复审";
+          return <div key={post.id} className="border-t pt-2" style={{ borderColor: "var(--line)" }}>
+            <span className="mr-2 font-medium">{status}</span>
+            <a href={post.url} target="_blank" rel="noreferrer" className="underline">{post.title || "查看原帖"}</a>
+            {review?.reason && <p>{review.reason}</p>}
+            {review?.quote && <blockquote style={{ color: "var(--mute)" }}>{review.quote}</blockquote>}
+          </div>;
+        })}
+    </div>}
+  </Card>;
 }
 
 type CreatorAnalysis = {

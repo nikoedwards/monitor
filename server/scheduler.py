@@ -275,6 +275,18 @@ def _voice_summary_loop() -> None:
         time.sleep(max(60, min(SCHEDULER_SECONDS, 600)))
 
 
+def _reddit_review_loop() -> None:
+    from .reddit_review import review_batch
+
+    while True:
+        try:
+            with db() as conn:
+                review_batch(conn)
+        except Exception:
+            logger.exception("Reddit brand relevance review failed")
+        time.sleep(60)
+
+
 def _prepare_dashboard_summaries(conn) -> None:
     from fastapi import HTTPException
 
@@ -370,6 +382,7 @@ def start_scheduler() -> None:
         (_collection_loop, "monitor-collections"),
         (_web_snapshot_loop, "monitor-web-snapshots"),
         (_voice_summary_loop, "monitor-voice-summaries"),
+        (_reddit_review_loop, "monitor-reddit-review"),
         (_dashboard_summary_loop, "monitor-weekly-summaries"),
     ):
         threading.Thread(

@@ -129,7 +129,7 @@ export function useRecords(filters: Record<string, unknown>, enabled = true) {
     queryKey: ["records", filters],
     queryFn: () => api.get<{ records: RecordItem[] }>(`/api/records${qs(filters)}`).then((d) => d.records),
     enabled,
-    refetchInterval: filters.relevance_status ? 10000 : false,
+    refetchInterval: filters.reddit_review_queue ? 60_000 : filters.relevance_status ? 10000 : false,
   });
 }
 

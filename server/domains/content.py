@@ -74,6 +74,7 @@ def list_records(
     start_date: str | None = None,
     end_date: str | None = None,
     q: str | None = None,
+    reddit_review_queue: bool = False,
     limit: int = 200,
     conn: sqlite3.Connection = Depends(get_conn),
 ):

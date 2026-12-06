@@ -15,7 +15,7 @@ from ..app_identity import configured_app_ids
 from ..fetchers import FetchError, fetch_bytes, fetch_bytes_post, fetch_form_json, fetch_json, fetch_page, fetch_text, parse_rss
 from ..nlp import classify_media_property, detect_pr_themes
 from ..records import cleanup_google_ad_mismatches, cleanup_meta_ad_mismatches
-from ..relevance import google_news_match_evidence, query_match_evidence, reddit_post_id, search_query_parts
+from ..relevance import comu_search_candidate, google_news_match_evidence, query_match_evidence, reddit_post_id, search_query_parts
 from ..util import (
     clean_text,
     extract_visible_text,
@@ -280,12 +280,13 @@ def _reddit_listing_payloads(
         title = clean_text(item.get("title")) or "Reddit post"
         body = html_fragment_to_text(item.get("selftext")) or title
         relevance = query_match_evidence(query, title, body) if query else None
-        if query and relevance is None:
+        if query and relevance is None and not comu_search_candidate(brand.get("name"), {"query": query}):
             continue
         sub = item.get("subreddit") or subreddit
         collection_mode = "site_search" if query else "official_hub"
         payloads.append({
             "source_id": "reddit_search",
+            "_comu_reddit": (brand.get("name") or "").strip().casefold() == "comu",
             "brand_id": brand.get("id"),
             "external_id": f"{brand.get('id')}:reddit:{post_id or link}",
             "data_type": "community_post",

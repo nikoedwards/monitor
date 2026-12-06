@@ -88,6 +88,14 @@ def google_news_record_is_relevant(record: dict[str, Any], brand_name: str | Non
     ) is not None
 
 
+def comu_search_candidate(brand_name: str | None, raw: dict) -> bool:
+    return (str(brand_name or "").strip().casefold() == "comu"
+            and isinstance(raw, dict)
+            and not str(raw.get("scope") or "").startswith("subreddit:")
+            and raw.get("collection_mode") != "official_hub"
+            and bool(raw.get("query") or raw.get("scope") == "site" or raw.get("collection_mode") == "site_search"))
+
+
 def reddit_search_record_is_relevant(record: dict[str, Any], brand_name: str | None = None) -> bool:
     """Hide legacy Reddit search false positives while retaining official hubs.
 
@@ -98,6 +106,9 @@ def reddit_search_record_is_relevant(record: dict[str, Any], brand_name: str | N
     if record.get("source_id") != "reddit_search":
         return True
     raw = record.get("raw") or {}
+    if comu_search_candidate(brand_name, raw):
+        review = raw.get("comu_review") or {}
+        return isinstance(review, dict) and review.get("status") == "confirmed"
     query = raw.get("query") if isinstance(raw, dict) else None
     if not isinstance(query, str) or not query.strip():
         return True
@@ -150,6 +161,8 @@ def marketing_payload_relevance(payload: dict[str, Any], brand: dict[str, Any] |
         )
     if source_id == "reddit_search":
         brand_name = str((brand or {}).get("name") or "") if isinstance(brand, dict) else ""
+        if comu_search_candidate(brand_name, raw):
+            return bool(reddit_post_id(str(payload.get("url") or ""))), "reddit_ai_review_candidate"
         return (
             reddit_search_record_is_relevant({
                 "source_id": source_id, "raw": raw, "url": payload.get("url"),

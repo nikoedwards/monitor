@@ -401,6 +401,9 @@ def insert_record_if_new(conn: sqlite3.Connection, payload: dict) -> dict | None
                     conn.execute("UPDATE records SET " + ", ".join(f"{field}=?" for field in fields) + " WHERE id=?",
                                  [enriched[field] for field in fields] + [existing["id"]])
                     return None
+            if source_id == "reddit_search" and payload.get("_comu_reddit"):
+                _refresh_comu_reddit_post(conn, existing, payload)
+                return None
             app_metrics = payload.get("metrics") or {}
             if (payload.get("data_type") == "app_metric" and source_id in ("app_store_reviews", "google_play_reviews")
                     and payload.get("occurred_at") and (app_metrics.get("rating_count_observed") is True
@@ -455,6 +458,24 @@ def insert_record_if_new(conn: sqlite3.Connection, payload: dict) -> dict | None
                     )
             return None
     return insert_record(conn, payload)
+
+
+def _refresh_comu_reddit_post(conn: sqlite3.Connection, existing, payload: dict) -> None:
+    """Prefer configured feed provenance and re-review when a fuller post arrives."""
+    row = conn.execute("SELECT raw_json FROM records WHERE id=?", (existing["id"],)).fetchone()
+    raw = json.loads(row["raw_json"] or "{}")
+    incoming = payload.get("raw") or {}
+    became_hub = bool(raw.get("query")) and incoming.get("collection_mode") == "official_hub"
+    body = _resolve_body(payload)
+    richer = len(body) > len(existing["body"] or "") and body != clean_text(payload.get("title"))
+    if not (richer or became_hub):
+        return
+    if became_hub:
+        raw = dict(incoming)
+    raw.pop("comu_review", None)
+    conn.execute("UPDATE records SET raw_json=?, body=?, title=? WHERE id=? AND raw_json IS ? AND body IS ?",
+                 (json.dumps(raw, ensure_ascii=False), body if richer else existing["body"],
+                  clean_text(payload.get("title")) or existing["title"], existing["id"], row["raw_json"], existing["body"]))
 
 
 def record_to_dict(row: sqlite3.Row, *, include_sentiment_explanation: bool = True) -> dict:

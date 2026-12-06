@@ -14,6 +14,7 @@ from ..db import db as _db
 from ..app_identity import app_record_allowed, configured_app_ids
 from ..records import record_to_dict
 from ..relevance import (
+    comu_search_candidate,
     google_news_record_is_relevant,
     marketing_payload_relevance,
     reddit_search_record_is_relevant,
@@ -119,6 +120,9 @@ def build_record_query(filters: dict) -> tuple[str, list]:
 def query_records(conn: sqlite3.Connection, filters: dict, limit: int = 200, *,
                   include_sentiment_explanation: bool = True) -> list[dict]:
     where, params = build_record_query(filters)
+    review_queue = bool(filters.get("reddit_review_queue"))
+    if review_queue:
+        where += (" AND " if where else " WHERE ") + "source_id = 'reddit_search'"
     requested = max(1, min(limit, 1000))
     rows = conn.execute(
         f"SELECT * FROM records{where} ORDER BY occurred_at DESC",
@@ -166,6 +170,11 @@ def query_records(conn: sqlite3.Connection, filters: dict, limit: int = 200, *,
                 "body": row["body"],
             }
             brand_name = brand_names.get(brand_id) or None
+            if review_queue:
+                if not comu_search_candidate(brand_name, raw):
+                    continue
+                if reddit_search_record_is_relevant(relevance_record, brand_name):
+                    continue
             if row["dimension"] == "marketing" and row["channel"] in {"media", "social", "creators", "community"}:
                 allowed, _reason = marketing_payload_relevance(
                     {**relevance_record, "brand_id": brand_id},
@@ -177,7 +186,7 @@ def query_records(conn: sqlite3.Connection, filters: dict, limit: int = 200, *,
                 relevance_record, brand_name
             ):
                 continue
-            if row["source_id"] == "reddit_search" and not reddit_search_record_is_relevant(
+            if not review_queue and row["source_id"] == "reddit_search" and not reddit_search_record_is_relevant(
                 relevance_record, brand_name
             ):
                 continue
