@@ -44,7 +44,7 @@ export function MonitorStatus({ brandId, dimension }: { brandId?: string; dimens
 export function SocialAccountStatus({ brandId, accountNames = {} }: { brandId?: string; accountNames?: Record<string, string> }) {
   const { data } = useMonitoringStatus(brandId, "marketing");
   const accounts = data?.sources?.find((source: any) => source.id === "social_accounts")?.accounts || [];
-  const labels: Record<string, string> = { worker_pending: "等待独立采集", ok: "采集正常", empty: "暂无新帖", partial: "部分结果未能核对", unsupported: "尚未支持", error: "采集失败", blocked: "访问受限", network: "网络异常", needs_credential: "需要凭证", profile_only: "仅获取主页", rate_limited: "平台限流", permission_denied: "缺少搜索权限", payment_required: "需补充额度" };
+  const labels: Record<string, string> = { awaiting_source: "待公开原帖", worker_pending: "等待独立采集", ok: "采集正常", empty: "暂无新帖", partial: "部分结果未能核对", unsupported: "尚未支持", error: "采集失败", blocked: "访问受限", network: "网络异常", needs_credential: "需要凭证", profile_only: "仅获取主页", rate_limited: "平台限流", permission_denied: "缺少搜索权限", payment_required: "需补充额度" };
   if (!accounts.length) return null;
   const instagram = accounts.filter((account: any) => account.platform === "instagram");
   const errors = instagram.filter((account: any) => account.last_status && !["ok", "empty", "worker_pending"].includes(account.last_status)).length;

@@ -9,11 +9,14 @@ import sys
 from dataclasses import asdict
 
 from .instagram_accounts import profile_handle
+from .instagram_sources import SOURCES as PUBLISHERS, scan_sources
 
 MAX_ACCOUNTS = 12
 MAX_POSTS = 12
 MAX_INPUT = 8_000_000
-PENDING = """(last_status = 'worker_pending' OR
+REGIONAL_URLS = tuple(f"https://www.instagram.com/{handle}" for handle in PUBLISHERS)
+PENDING = f"""(last_status = 'worker_pending' OR
+    (last_status='blocked' AND lower(rtrim(url, '/')) IN ({','.join('?' for _ in REGIONAL_URLS)})) OR
     (last_status = 'error' AND (last_error LIKE 'Browser collector deferred:%'
     OR last_error LIKE 'Browser collector cooling down%'
     OR last_error LIKE 'Browser collector stopped:%')))"""
@@ -25,8 +28,9 @@ def manifest(conn):
         WHERE dimension='marketing' AND channel='social' AND platform='instagram'
           AND status='active' AND {PENDING}
         ORDER BY last_collect_at, id LIMIT ?
-    """, (MAX_ACCOUNTS,))
-    return [dict(row) for row in rows if profile_handle(row["url"])]
+    """, (*REGIONAL_URLS, MAX_ACCOUNTS))
+    return [dict(row, publisher_only=profile_handle(row["url"]) in PUBLISHERS)
+            for row in rows if profile_handle(row["url"])]
 
 
 def capture(items):
@@ -41,6 +45,10 @@ def capture(items):
         if not handle:
             raise ValueError("Invalid account URL")
         try:
+            if handle in PUBLISHERS:
+                posts, report = scan_sources(handle, MAX_POSTS)
+                results.append({"account": item, "source_report": report, "posts": [asdict(post) for post in posts]})
+                continue
             posts = collect_instagram_public(f"https://www.instagram.com/{handle}/", handle, limit=MAX_POSTS)
             if any(post.author_handle.lower().lstrip("@") != handle for post in posts):
                 raise FetchError("Instagram 返回的作者与配置账号不一致。")
@@ -65,7 +73,7 @@ def apply_result(conn, result):
         SELECT * FROM links WHERE id=? AND brand_id=? AND url=? AND status='active'
         AND platform='instagram' AND channel='social' AND dimension='marketing' AND {PENDING}
         AND last_collect_at IS ? AND last_status=?
-    """, (account["id"], account["brand_id"], account["url"], account["last_collect_at"],
+    """, (account["id"], account["brand_id"], account["url"], *REGIONAL_URLS, account["last_collect_at"],
           account["last_status"])).fetchone()
     if not row:
         return {"status": "superseded", "created": 0}
@@ -92,6 +100,9 @@ def apply_result(conn, result):
             count += int(insert_record_if_new(conn, payload) is not None)
         status = "ok" if posts else "empty"
         message = f"独立工作机读取 {len(posts)} 条公开帖子，新增 {count} 条。"
+        if result.get("source_report") and handle in PUBLISHERS:
+            status = "ok" if posts else "awaiting_source"
+            message = str(result["source_report"]) + f" 新增 {count} 条。下次按每日调度复查。"
     _touch_link(conn, link["id"], status, message)
     state = social_account_status(conn, brand_id)
     _update_brand_run(conn, SOURCE_ID, brand_id, status=state["status"], error=state["error"], added=count)

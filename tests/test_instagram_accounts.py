@@ -11,7 +11,8 @@ from server.domains.brands import create_link, update_link
 from server.domains.content import list_records, marketing_summary
 from server.domains.insights import _summary_records
 from server.instagram_accounts import account_links, profile_handle, seed_plaud_accounts
-from server.instagram_worker import manifest, apply_result
+from server.instagram_worker import manifest, apply_result, capture
+from server.instagram_sources import Embeds
 from server.records import insert_record
 from server.schemas import LinkIn, LinkUpdate
 
@@ -100,6 +101,48 @@ class InstagramAccountsTest(unittest.TestCase):
                                                 "_social_link_id": self.links["plaud_japan"]})
         fetch.assert_called_once_with("instagram", "https://www.instagram.com/plaud_japan/")
         self.assertEqual(self.conn.execute("SELECT count(*) FROM links WHERE last_collect_at IS NOT NULL").fetchone()[0], 1)
+
+    def test_publisher_embed_requires_matching_attribution_and_post_time(self):
+        url = "https://www.instagram.com/reel/BA/"
+        sample = (f'<blockquote class="instagram-media" data-instgrm-permalink="{url}">'
+                  f'<a href="{url}">A post shared by Plaud (@plaud_hk)</a>'
+                  '<time datetime="2026-12-01T12:00:00+08:00"></time></blockquote>')
+        for html, expected in [(sample, True), (sample.replace("@plaud_hk", "@partner"), False),
+                               (sample.replace("datetime=", "title="), False),
+                               (sample.replace(f'href="{url}"', 'href="https://example.com"'), False)]:
+            parser = Embeds("plaud_hk", "https://hk.plaud.ai/")
+            parser.feed(html)
+            self.assertEqual(bool(parser.posts), expected)
+            self.assertEqual(parser.links, {url})
+            if expected:
+                post = parser.posts[url]
+                self.assertEqual((post.external_id, post.author_handle, post.occurred_at),
+                                 ("64", "plaud_hk", "2026-12-01T12:00:00+08:00"))
+
+    @patch("server.instagram_sources.fetch_text")
+    def test_regional_recheck_records_missing_evidence_and_deduplicates_verified_posts(self, fetch):
+        handle = "plaud_fr"
+        link_id = self.links[handle]
+        homepage = '<html><a href="https://www.instagram.com/p/BA/">Instagram</a></html>'
+        feed = '<feed xmlns="http://www.w3.org/2005/Atom"></feed>'
+        def run():
+            self.conn.execute("UPDATE links SET last_status='blocked' WHERE id=?", (link_id,))
+            account, = manifest(self.conn)
+            self.assertTrue(account["publisher_only"])
+            result, = capture([account])
+            return apply_result(self.conn, result)
+        fetch.side_effect = [homepage, feed]
+        self.assertEqual(run(), {"status": "awaiting_source", "created": 0})
+        self.assertFalse(manifest(self.conn))
+        self.assertIn("/p/BA/", self.conn.execute("SELECT last_error FROM links WHERE id=?", (link_id,)).fetchone()[0])
+        feed = feed.replace("</feed>", '<entry><content type="html"><![CDATA['
+                            '<blockquote class="instagram-media" data-instgrm-permalink="https://www.instagram.com/plaud_fr/p/BA/">'
+                            '<time datetime="2026-12-01T12:00:00Z"></time></blockquote>'
+                            ']]></content></entry></feed>')
+        fetch.side_effect = [homepage, feed, homepage, feed]
+        self.assertEqual(run(), {"status": "ok", "created": 1})
+        self.assertEqual(run(), {"status": "ok", "created": 0})
+        self.assertEqual(self.conn.execute("SELECT link_id FROM records").fetchone()[0], link_id)
 
     def test_combined_and_filtered_feed_metrics_trend_and_summary(self):
         for handle, path in [("plaud_official", "p/shared"), ("plaud_japan", "reel/shared"),

@@ -44,7 +44,7 @@ def social_account_status(conn: sqlite3.Connection, brand_id: str | None = None)
         f"AND url IS NOT NULL AND url != '' {scope}",
         (brand_id,) if brand_id else (),
     ).fetchall()]
-    unavailable = [row for row in accounts if row["last_status"] in RETRY_STATUSES | {"unsupported", "worker_pending"}]
+    unavailable = [row for row in accounts if row["last_status"] in RETRY_STATUSES | {"unsupported", "worker_pending", "awaiting_source"}]
     successful = any(row["last_status"] in {"ok", "empty"} for row in accounts)
     status = "ok"
     if unavailable and successful:
