@@ -17,7 +17,7 @@ class CompletionTests(unittest.IsolatedAsyncioTestCase):
             conn = sqlite3.connect(path, isolation_level=None)
             conn.row_factory = sqlite3.Row
             conn.executescript(SCHEMA)
-            key = "marketing-overview:v2:b|2026-11-24|2026-11-29"
+            key = "marketing-overview:v3:b|2026-11-24|2026-11-29"
             def work(worker):
                 report = {"mode": "ai", "summary": "本次报告"}
                 ai.put_cached_summary(worker, key, report)

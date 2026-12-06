@@ -150,6 +150,14 @@ export type ExecutiveSummaryResult = {
   priority_alerts?: { title: string; evidence?: unknown[] }[];
   summary?: string;
   summary_notice?: string;
+  strategies?: {
+    title: string;
+    change: string;
+    hypothesis: string;
+    alternative: string;
+    check: string;
+    evidence: { text: string; excerpt?: string; url?: string }[];
+  }[];
   findings?: {
     title: string;
     evidence: { text: string; excerpt?: string; url?: string }[];
@@ -157,7 +165,7 @@ export type ExecutiveSummaryResult = {
     check: string;
   }[];
   yesterday?: { date?: string };
-  range?: { end?: string };
+  range?: { start?: string; end?: string; previous_start?: string; previous_end?: string; earlier_start?: string; earlier_end?: string };
   yesterday_summary?: string;
   highlights?: { domain?: string; severity?: string; title?: string; detail?: string }[];
   focus?: { action?: string; reason?: string }[];

@@ -541,7 +541,14 @@ MARKETING_OVERVIEW_SUMMARY_SYSTEM = (
     "仅返回 JSON 对象，不要 markdown。"
 )
 
-MARKETING_OVERVIEW_SUMMARY_PROMPT = """从本期和上一等长周期的记录中，按决策价值选出 0–3 条不同的发现。
+MARKETING_OVERVIEW_SUMMARY_PROMPT = """为品牌负责人解读本期营销。current 是选定周期，previous 是上一个等长周期，earlier 是再前一个等长周期。
+先给出 0–2 条品牌战略研判，再给出 0–3 条值得单列的事实观察。两组内容避免重复。
+战略研判要回答一个具体选择：品牌想让谁在什么场景下购买哪种产品，或靠价格、使用价值、第三方背书中的哪一点影响决策？
+以具体的产品、对象、卖点或行动号召写出历史文案与本期内容的变化，说明这一变化对上述选择意味着什么。
+三期均有相关证据时，区分延续、首次出现的信号与活动后的回摆；只看到两期时只判断这两期。优先比较同平台或同来源的内容。
+若不同渠道只能体现样本呼应，不得写成品牌主导的转向。区分官方表达和媒体自主选题、转载、自然讨论。
+每条研判须引用本期和至少一个历史周期的内容证据键，给出另一个合理解释，以及下期能区分两种解释的观察标准。
+只有统计、单期孤例、或所引样本支撑不了战略含义时，strategies 留空。每条字段写一两句。
 优先追问：总量变化由哪部分驱动？是否集中于少数内容或账号？不同渠道是否在相近日期围绕同一产品、卖点或受众发声？
 能用原文说明的，就点出具体产品、卖点、日期或渠道。同期涨跌本身不足以证明渠道协同或预算转移。
 比较必须引用两期同口径证据。留意末条记录日期和读取上限，期末缺记录的渠道不能断言实际减投。
@@ -553,6 +560,9 @@ MARKETING_OVERVIEW_SUMMARY_PROMPT = """从本期和上一等长周期的记录�
 
 仅返回此结构：
 {{
+  "strategies": [{{"title": "一句审慎、具体的品牌战略判断", "change": "有日期或时间顺序的内容变化",
+  "hypothesis": "解读品牌的选择及其业务含义", "alternative": "也能解释现象的另一种原因",
+  "check": "观察哪项后续变化会支持或削弱这一判断", "evidence_ids": ["本期和历史内容的原始证据键，共二至六个"]}}],
   "findings": [{{"title": "一句具体发现，区分观察与猜测", "evidence_ids": ["支持判断的原始证据键，最多四个"],
   "hypothesis": "可选。用‘可能’提出一个战略解释，指出仍说不准的地方", "check": "哪项后续事实能支持或推翻这个解释"}}]
 }}
@@ -560,19 +570,20 @@ MARKETING_OVERVIEW_SUMMARY_PROMPT = """从本期和上一等长周期的记录�
 
 
 def summarize_marketing_overview(conn: sqlite3.Connection, overview: dict) -> dict:
-    from .marketing_insights import EMPTY, grounded_findings
+    from .marketing_insights import EMPTY, grounded_findings, grounded_strategies
 
     evidence = overview["evidence"]
     model_evidence = {ref: {k: v for k, v in item.items() if k != "url"} for ref, item in evidence.items()}
     prompt = MARKETING_OVERVIEW_SUMMARY_PROMPT.format(
         overview=json.dumps({**overview, "evidence": model_evidence}, ensure_ascii=False, separators=(",", ":")),
     )
-    def validate_first(_, card):
-        findings = grounded_findings([card], evidence)
+    def validate_first(field, card):
+        validate = grounded_strategies if field == "strategies" else grounded_findings
+        findings = validate([card], evidence)
         if findings:
             return finding_preview(findings[0])
 
-    with first_grounded_card({"findings"}, validate_first):
+    with first_grounded_card({"strategies", "findings"}, validate_first):
         text = call_llm(get_config(conn), MARKETING_OVERVIEW_SUMMARY_SYSTEM, prompt)
     try:
         parsed = _extract_json(text)
@@ -581,9 +592,12 @@ def summarize_marketing_overview(conn: sqlite3.Connection, overview: dict) -> di
     if not isinstance(parsed, dict) or not isinstance(parsed.get("findings"), list):
         raise LlmError("营销研判缺少洞察列表")
     findings = grounded_findings(parsed["findings"], evidence)
-    if parsed["findings"] and not findings:
+    rows = parsed.get("strategies", [])
+    strategies = grounded_strategies(rows, evidence) if isinstance(rows, list) else []
+    if (parsed["findings"] or rows) and not (findings or strategies):
         raise LlmError("营销研判缺少可核对的证据")
-    return {"findings": findings, "summary": findings[0]["title"] if findings else EMPTY}
+    cards = strategies or findings
+    return {"strategies": strategies, "findings": findings, "summary": cards[0]["title"] if cards else EMPTY}
 
 
 # ---------------------------------------------------------- web snapshot analysis

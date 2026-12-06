@@ -103,8 +103,8 @@ class MarketingInsightsJobTests(unittest.TestCase):
         self.assertTrue(failed["cached"])
 
     def test_marketing_dashboard_first_response_uses_only_same_scope_summary(self):
-        ai.put_cached_summary(self.conn, "marketing-overview:v2:plaud|2026-10-24|2026-11-22", {"mode": "ai", "summary": "已保存"})
-        with patch("server.domains.content._marketing_overview_payload", side_effect=lambda *args: {"research": {"evidence": {}}, "candidates": [], "range": {}}):
+        ai.put_cached_summary(self.conn, "marketing-overview:v3:plaud|2026-10-24|2026-11-22", {"mode": "ai", "summary": "已保存"})
+        with patch("server.domains.content._marketing_overview_payload", side_effect=lambda *args: {"research": {"evidence": {}}, "candidates": [], "strategy_candidates": [], "range": {}}):
             def preview(brand):
                 return marketing_overview(brand, start_date="2026-10-24", end_date="2026-11-22", conn=self.conn)["summary_preview"]
             self.assertEqual("已保存", preview("plaud")["summary"])
@@ -119,10 +119,10 @@ class MarketingInsightsJobTests(unittest.TestCase):
             self.assertTrue(release.wait(3))
             return {"summary": "updated", "findings": [{"title": "updated", "evidence": [{"text": "本期媒体"}]}]}
 
-        previous_key = "marketing-overview:plaud|2026-10-24|2026-11-22"
+        previous_key = "marketing-overview:v2:plaud|2026-10-24|2026-11-22"
         ai.put_cached_summary(self.conn, previous_key, {"mode": "ai", "summary": "legacy recap"})
         self.assertFalse(marketing_overview_summary(**options, cached_only=True).get("summary"))
-        ai.put_cached_summary(self.conn, "marketing-overview:v2:plaud|2026-10-24|2026-11-22", {"mode": "ai", "summary": "previous"})
+        ai.put_cached_summary(self.conn, "marketing-overview:v3:plaud|2026-10-24|2026-11-22", {"mode": "ai", "summary": "previous"})
         with patch("server.domains.content._marketing_overview_payload", return_value=data) as prepare, \
              patch.object(ai, "summarize_marketing_overview", side_effect=model) as upstream:
             try:

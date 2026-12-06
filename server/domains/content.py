@@ -14,8 +14,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from .. import ai
 from ..analysis_jobs import analysis_job
 from ..community_summaries import cached_summaries, summarize_community_records
+from ..marketing_insights import (
+    EMPTY as MARKETING_EMPTY, content_examples, creator_data_analysis, grounded_findings,
+    grounded_strategies, marketing_evidence, owned_copy_profiles, owned_strategy, rule_findings,
+)
 from ..connectors.publications import enrich_publication, publication_domain_hint, publication_needs_network
-from ..marketing_insights import EMPTY as MARKETING_EMPTY, content_examples, creator_data_analysis, grounded_findings, marketing_evidence, rule_findings
 from ..nlp import VOC_ACTION_STATUSES, team_for_records
 from ..records import insert_record, record_to_dict, upsert_ad_observation
 from ..schemas import CommunitySummariesIn, ImportIn, RecordIn, VocActionIn, VocActionUpdate
@@ -28,6 +31,7 @@ router = APIRouter(prefix="/api", tags=["content"])
 _LEGACY_FIXED_PUBLICATION_TRAFFIC = {25_000, 80_000, 220_000, 500_000, 1_500_000, 5_000_000}
 _MARKETING_OVERVIEW_CACHE: dict[tuple, tuple[float, dict]] = {}
 _MARKETING_SUMMARY_TTL_SECONDS = 24 * 60 * 60
+_MARKETING_REPORT_PREFIX = "marketing-overview:v3:"
 
 VOC_SOURCE_CATALOG = (
     {"key": "sales_reviews", "label": "销售渠道评论", "description": "Amazon、独立站等销售平台的商品评论"},
@@ -1204,6 +1208,7 @@ def _marketing_channel_snapshot(conn: sqlite3.Connection, brand_id: str, channel
                      "identified_accounts": len(account_posts), "identified_posts": sum(account_posts.values()),
                      "single_post_accounts": sum(n == 1 for n in account_posts.values())})
     elif channel == "social":
+        base["copy_profiles"] = owned_copy_profiles(records) if len(records) < 1000 else {}
         measured = [r for r in records if (r.get("metrics") or {}).get("engagement") not in (None, "")]
         peak = max(measured, key=lambda r: _marketing_number(r["metrics"]["engagement"]), default=None)
         base.update({"measured_posts": len(measured),
@@ -1263,12 +1268,16 @@ def _marketing_ads_snapshot(conn: sqlite3.Connection, brand_id: str, start: str,
     if with_examples and ads:
         # Use dated observations. The entity's current copy can postdate a historical window.
         samples = conn.execute(
-            """SELECT MAX(s.observed_date) AS occurred_at, s.creative_body AS body,
+            """WITH copies AS (SELECT MAX(s.observed_date) AS occurred_at, s.creative_body AS body,
                       e.platform, e.snapshot_url AS url
                FROM ad_snapshots s JOIN ad_entities e ON e.id = s.entity_id
                WHERE s.brand_id = ? AND s.observed_date BETWEEN ? AND ?
                      AND length(trim(s.creative_body)) > 0
-               GROUP BY s.creative_body ORDER BY occurred_at DESC, s.creative_body LIMIT 3""",
+               GROUP BY s.creative_body), ranked AS (
+                   SELECT *, ROW_NUMBER() OVER (ORDER BY occurred_at DESC, body) AS position,
+                          COUNT(*) OVER () AS size FROM copies
+               ) SELECT occurred_at, body, platform, url FROM ranked
+                 WHERE position IN (1, size / 2 + 1, size) ORDER BY position""",
             (brand_id, start, end),
         ).fetchall()
         result["examples"] = content_examples([dict(row) for row in samples])
@@ -1320,16 +1329,29 @@ def _marketing_overview_payload(conn: sqlite3.Connection, brand_id: str, start: 
     yesterday["has_data"] = any((value.get("total", 0) or value.get("total_ads", 0)) for value in yesterday["channels"].values())
     coverage = {key: {"status": value.get("status", "empty"), "last_data_at": value.get("last_data_at")} for key, value in channels.items()}
     window = {"start": start, "end": end, "previous_start": previous_start, "previous_end": previous_end}
-    research = marketing_evidence(channels, previous_channels, window)
+    earlier = {}
+    if with_examples and any(m["status"] == "ready" for m in channels.values()):
+        earlier_start, earlier_end = _marketing_previous_window(previous_start, previous_end)
+        window.update(earlier_start=earlier_start, earlier_end=earlier_end)
+        earlier = {key: _marketing_channel_snapshot(conn, brand_id, key, earlier_start, earlier_end, with_examples=True)
+                   for key in channels if key != "ads"}
+        earlier["ads"] = _marketing_ads_snapshot(conn, brand_id, earlier_start, earlier_end, with_examples=True)
+    research = marketing_evidence(channels, previous_channels, window, earlier)
+    strategy = owned_strategy(channels, previous_channels, earlier, research)
     for module in channels.values():
         module.pop("examples", None)
+        module.pop("copy_profiles", None)
+    yesterday["channels"]["social"].pop("copy_profiles", None)
     return {"range": window, "kpis": kpis, "modules": channels, "coverage": coverage, "yesterday": yesterday,
-            "signals": signals[:12], "research": research, "candidates": rule_findings(channels, previous_channels)}
+            "signals": signals[:12], "research": research, "candidates": rule_findings(channels, previous_channels),
+            "strategy_candidates": strategy}
 
 
 def _marketing_fallback_summary(payload: dict) -> dict:
     findings = grounded_findings(payload["candidates"], payload["research"]["evidence"])
-    return {"mode": "fallback", "findings": findings, "summary": findings[0]["title"] if findings else MARKETING_EMPTY,
+    strategies = grounded_strategies(payload.get("strategy_candidates", []), payload["research"]["evidence"])
+    cards = strategies or findings
+    return {"mode": "fallback", "findings": findings, "strategies": strategies, "summary": cards[0]["title"] if cards else MARKETING_EMPTY,
             "range": payload["range"]}
 
 
@@ -1337,9 +1359,9 @@ def _marketing_fallback_summary(payload: dict) -> dict:
 def marketing_overview(brand_id: str, days: int = 30, start_date: str | None = None, end_date: str | None = None, conn: sqlite3.Connection = Depends(get_conn)):
     start, end = resolve_window(days, start_date, end_date)
     payload = _marketing_overview_payload(conn, brand_id, start, end)
-    saved = ai.get_cached_summary(conn, "marketing-overview:v2:" + "|".join((brand_id, start, end)))
+    saved = ai.get_cached_summary(conn, _MARKETING_REPORT_PREFIX + "|".join((brand_id, start, end)))
     payload["summary_preview"] = saved or _marketing_fallback_summary(payload)
-    del payload["research"], payload["candidates"]
+    del payload["research"], payload["candidates"], payload["strategy_candidates"]
     return payload
 
 
@@ -1350,7 +1372,7 @@ def marketing_overview_summary(brand_id: str, days: int = 30, start_date: str | 
     start, end = resolve_window(days, start_date, end_date)
     cache_key = (brand_id, start, end)
     now = time.monotonic()
-    persistent_key = "marketing-overview:v2:" + "|".join(cache_key)
+    persistent_key = _MARKETING_REPORT_PREFIX + "|".join(cache_key)
     if background:
         previous = ai.get_cached_summary(conn, persistent_key)
 
@@ -1386,8 +1408,12 @@ def _generate_marketing_summary(conn, brand_id, start, end, cache_key, persisten
     else:
         try:
             result = {"mode": "ai", **ai.summarize_marketing_overview(conn, payload["research"])}
-            if not result.get("findings"):
+            if not result.get("findings") and not result.get("strategies"):
                 result = _marketing_fallback_summary(payload)
+            elif not result.get("strategies"):
+                result["strategies"] = grounded_strategies(payload.get("strategy_candidates", []), payload["research"]["evidence"])
+            elif not result.get("findings"):
+                result["findings"] = grounded_findings(payload["candidates"], payload["research"]["evidence"])
         except ai.LlmError:
             transient_failure = True
             result = _marketing_fallback_summary(payload)
