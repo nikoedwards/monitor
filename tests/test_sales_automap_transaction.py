@@ -25,6 +25,21 @@ class AutomapWriteTests(unittest.TestCase):
         with patch.object(sales.ai, "is_configured", return_value=True), patch.object(sales.ai, "automap_listings", side_effect=model):
             return sales.automap_listings("b", conn=self.conn)
 
+    def test_other_mapping_keeps_subscription_revenue_in_channel_total(self):
+        self.conn.execute("UPDATE sales_metrics SET snapshot_date='2026-12-06', "
+                          "revenue_est=CASE WHEN id='one' THEN 1000 ELSE 200 END")
+        for listing, target in (("one", "p"), ("two", sales.OTHER_PRODUCT_ID)):
+            sales.update_listing(listing, sales.SalesListingUpdate(product_id=target), self.conn)
+        summary = sales.sales_summary(brand_id="b", end_date="2026-12-06", conn=self.conn)
+        self.assertEqual(1200, summary["total_revenue"])
+        self.assertEqual({"Recorder": 1000, "其他": 200},
+                         {r["product_name"]: r["revenue"] for r in summary["by_product"]})
+        self.assertEqual(0, self.generate()["candidates"])
+        other = sales.list_listings("b", product_id=sales.OTHER_PRODUCT_ID, conn=self.conn)
+        self.assertEqual(["two"], [row["id"] for row in other["listings"]])
+        sales.update_listing("two", sales.SalesListingUpdate(product_id=None), self.conn)
+        self.assertEqual(1, self.generate()["mapped"])
+
     def test_error_rolls_back_the_batch_and_preserves_the_outer_transaction(self):
         self.conn.execute("BEGIN")
         self.conn.execute("UPDATE sales_listings SET title='outer edit' WHERE id='one'")

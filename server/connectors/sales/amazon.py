@@ -8,13 +8,18 @@ best-effort and a listing may come back ``partial`` / ``blocked`` rather than fa
 from __future__ import annotations
 
 import html as html_lib
+import json
+import math
 import re
 import sqlite3
 from urllib.parse import parse_qs, urlparse
 
+from bs4 import BeautifulSoup
+
 from ...fetchers import FetchError, fetch_page
 from ...util import amazon_market, clean_text, extract_asin
 from .base import ListingRef, ListingSnapshot, SalesProvider
+from .dtc import _is_type, _iter_nodes
 from .estimates import estimate_amazon_sales
 
 _ASIN_RE = re.compile(r'data-asin="([A-Z0-9]{10})"')
@@ -42,13 +47,12 @@ _PRODUCT_TITLE_RE = re.compile(r'id=["\']productTitle["\'][^>]*>([\s\S]*?)</', r
 _ACR_RATING_RE = re.compile(r'id=["\']acrPopover["\'][^>]*(?:title|aria-label)=["\']([^"\']+)', re.I)
 _ACR_REVIEWS_RE = re.compile(r'id=["\']acrCustomerReviewText["\'][^>]*>([\s\S]*?)</', re.I)
 _ACR_REVIEWS_LABEL_RE = re.compile(r'id=["\']acrCustomerReviewText["\'][^>]*aria-label=["\']([^"\']+)', re.I)
-_PRICE_BLOCK_RE = re.compile(
-    r'id=["\'](?:corePrice[^"\']*|apex_desktop|price_inside_buybox|newBuyBoxPrice)["\'][\s\S]{0,2500}',
-    re.I,
+_OFFER_BLOCKS = (
+    '[id^="corePrice"], #price_inside_buybox, #newBuyBoxPrice, '
+    '#priceblock_ourprice, #priceblock_dealprice, #apex_desktop'
 )
-_PRICE_VALUE_RE = re.compile(r'(?:a-offscreen[^>]*>|priceToPay[^>]*>[\s\S]{0,300}?)(?:US)?\$\s*([0-9][0-9,]*\.?[0-9]{0,2})', re.I)
-_JSON_PRICE_RE = re.compile(r'"price"\s*:\s*"?([0-9][0-9,]*\.?[0-9]{0,2})"?', re.I)
-
+_MARKET_CURRENCY = {"UK": "GBP", "CA": "CAD", "AU": "AUD", "JP": "JPY",
+                    "DE": "EUR", "FR": "EUR", "IT": "EUR", "ES": "EUR"}
 _BROWSER_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -216,21 +220,81 @@ def _strip_html(value: str | None) -> str:
     return clean_text(html_lib.unescape(re.sub(r"<[^>]+>", " ", value)))
 
 
-def _extract_price(html: str) -> float | None:
-    """Read a product offer price, never an arbitrary dollar amount on the page.
+def _offer_amount(text: str, currency: str) -> float | None:
+    symbols = {"USD": "$", "CAD": "$", "AUD": "$", "GBP": "£", "EUR": "€", "JPY": "¥"}
+    match = re.fullmatch(
+        r"\s*(?:(US\$|CA\$|A\$|[$£€¥￥]|[A-Z]{3})\s*)?"
+        r"([0-9][0-9.,\s]*)\s*([$£€¥￥]|[A-Z]{3})?\s*", text,
+    )
+    if not match:
+        return None
+    mark = match[1] or match[3]
+    allowed = {currency, symbols.get(currency)}
+    allowed.update({"USD": ["US$"], "CAD": ["CA$"], "AUD": ["A$"], "JPY": ["￥"]}.get(currency, []))
+    if mark and mark not in allowed:
+        return None
+    number = "".join(match[2].split())
+    if re.search(r",\d{1,2}$", number):
+        number = number.replace(".", "").replace(",", ".")
+    else:
+        number = number.replace(",", "")
+    return _to_float(number)
 
-    Amazon pages contain coupons, gift-card promotions and accessory prices.  The
-    old page-wide ``$...`` regex commonly turned those into a fake USD 10 price.
-    """
-    for block in _PRICE_BLOCK_RE.findall(html):
-        match = _PRICE_VALUE_RE.search(block)
-        if match:
-            return _to_float(match.group(1))
-    for script in re.findall(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>([\s\S]*?)</script>', html, re.I):
-        match = _JSON_PRICE_RE.search(script)
-        if match:
-            return _to_float(match.group(1))
-    return None
+
+def _product_offer(soup: BeautifulSoup, market: str = "US") -> tuple[float | None, str]:
+    currency = _MARKET_CURRENCY.get(market, "USD")
+    # The selected item's purchase form identifies its own price and currency.
+    buybox = soup.select_one("#buybox")
+    if buybox:
+        amount_input = buybox.find("input", id="items[0.base][customerVisiblePrice][amount]")
+        currency_input = buybox.find("input", id="items[0.base][customerVisiblePrice][currencyCode]")
+        if amount_input and currency_input:
+            code = str(currency_input.get("value", "")).upper()
+            if re.fullmatch(r"[A-Z]{3}", code):
+                amount = _offer_amount(str(amount_input.get("value", "")), code)
+                if amount is not None:
+                    return amount, code
+    # Prefer the payable price. A buy box may also contain a struck-through
+    # list price or a monthly instalment next to the actual offer.
+    for block in soup.select(_OFFER_BLOCKS):
+        for selector in (".priceToPay .a-offscreen, .apexPriceToPay .a-offscreen",
+                         ".a-price:not(.a-text-price) .a-offscreen", ".a-offscreen"):
+            for node in block.select(selector):
+                if node.find_parent(class_="a-text-price"):
+                    continue
+                if block.get("id") == "apex_desktop" and not node.find_parent(class_=["priceToPay", "apexPriceToPay"]):
+                    continue
+                amount = _offer_amount(node.get_text(strip=True), currency)
+                if amount is not None:
+                    return amount, currency
+        if block.get("id") in {"price_inside_buybox", "newBuyBoxPrice", "priceblock_ourprice", "priceblock_dealprice"}:
+            amount = _offer_amount(block.get_text("", strip=True), currency)
+            if amount is not None:
+                return amount, currency
+
+    for script in soup.select('script[type="application/ld+json"]'):
+        try:
+            payload = json.loads(script.get_text())
+        except (ValueError, TypeError):
+            continue
+        for node in _iter_nodes(payload):
+            if node.get("@type") and not (_is_type(node, "Product") or _is_type(node, "Offer")):
+                continue
+            offers = node.get("offers", node if _is_type(node, "Offer") else {})
+            for offer in offers if isinstance(offers, list) else [offers]:
+                if not isinstance(offer, dict):
+                    continue
+                try:
+                    amount = float(offer["price"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if math.isfinite(amount) and amount >= 0:
+                    return amount, offer.get("priceCurrency") or currency
+    return None, currency
+
+
+def _extract_price(html: str) -> float | None:
+    return _product_offer(BeautifulSoup(html, "html.parser"))[0]
 
 
 def _extract_rank_levels(text: str, html: str = "") -> dict:
@@ -332,6 +396,7 @@ def _extract_rank_levels(text: str, html: str = "") -> dict:
     if html:
         sources.append((html, True))
 
+    broad_only = None
     for source, is_html in sources:
         for window in _windows(source, html_source=is_html):
             # Generic/localized fallback: use the first two rank tokens in a
@@ -347,8 +412,11 @@ def _extract_rank_levels(text: str, html: str = "") -> dict:
                 generic.append((rank, name))
                 if len(generic) == 2:
                     break
-            if generic:
+            if len(generic) == 2:
                 return _result(generic)
+            if generic:
+                broad_only = broad_only or _result(generic)
+                continue
 
             # Keep the older strict English parser as a final pass for odd
             # markup where the rank token is present but the generic window
@@ -359,8 +427,13 @@ def _extract_rank_levels(text: str, html: str = "") -> dict:
                 rank = _rank_number(match.group(1))
                 if rank is not None:
                     levels.append((rank, clean_text(match.group(2))))
-            if levels:
+            if len(levels) >= 2:
                 return _result(levels)
+            if levels:
+                broad_only = broad_only or _result(levels)
+
+    if broad_only:
+        return broad_only
 
     # Last-resort compatibility path for legacy captures that only expose one
     # broad BSR value without a rank label or nested category.
@@ -475,10 +548,13 @@ class ScrapeAmazonProvider(SalesProvider):
             # consumers.  The broad category rank is the canonical fallback.
             snap.bsr = snap.category_rank
             snap.rank = snap.category_rank
-        snap.price = _extract_price(html)
-        if "currently unavailable" in low or "out of stock" in low:
+        soup = BeautifulSoup(html, "html.parser")
+        snap.price, snap.currency = _product_offer(soup, listing.get("marketplace") or amazon_market(url) or "US")
+        availability = soup.select_one("#availability, #outOfStockBuyBox_feature_div")
+        stock_text = availability.get_text(" ", strip=True).lower() if availability else ""
+        if "currently unavailable" in stock_text or "out of stock" in stock_text:
             snap.in_stock = False
-        elif "in stock" in low or snap.price is not None:
+        elif "in stock" in stock_text or snap.price is not None:
             snap.in_stock = True
 
         # A public Amazon page has no authoritative order count.  Use a
@@ -496,13 +572,21 @@ class ScrapeAmazonProvider(SalesProvider):
             snap.estimate_confidence = estimate.get("estimate_confidence") or ""
             snap.estimate_period_days = estimate.get("estimate_period_days")
             snap.estimate_basis = estimate.get("estimate_basis") or {}
-        parsed_any = any(v is not None for v in (snap.price, snap.rating, snap.review_count, snap.bsr, snap.category_rank))
+        notes = {}
+        if snap.price is None:
+            notes["price"] = "购买区显示缺货，未提供报价" if snap.in_stock is False else "本次商品页未识别到在售报价"
+        if snap.category_rank is None:
+            notes["category_rank"] = "本次商品页未识别到类目排名"
+        if snap.subcategory_rank is None:
+            notes["subcategory_rank"] = "本次商品页仅识别到大类排名" if snap.category_rank is not None else notes["category_rank"]
+        parsed_any = any(v is not None for v in (snap.price, snap.rating, snap.review_count, snap.category_rank))
         if not title and not parsed_any:
             snap.status = "blocked"
             snap.error = "No listing fields parsed (likely blocked or JS-rendered)."
-        elif not parsed_any:
+        elif notes:
             snap.status = "partial"
-        snap.raw = {"final_url": page.get("final_url"), "provider": self.name}
+            snap.error = "；".join(dict.fromkeys(notes.values()))
+        snap.raw = {"final_url": page.get("final_url"), "provider": self.name, "field_notes": notes}
         if ranks:
             # Keep the parser output in raw_json as a migration/debug seam for
             # installations whose database predates dedicated rank columns.

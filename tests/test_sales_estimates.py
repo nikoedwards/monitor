@@ -327,6 +327,25 @@ class SalesEstimateTests(unittest.TestCase):
         self.assertEqual({"rank": 100}, api_metric["estimate_basis"])
         conn.close()
 
+    def test_same_day_partial_page_preserves_offer_and_reprices_new_rank(self):
+        conn = sqlite3.connect(":memory:", isolation_level=None)
+        self.addCleanup(conn.close)
+        conn.row_factory = sqlite3.Row
+        conn.executescript(SCHEMA)
+        conn.execute("INSERT INTO sales_listings(id,brand_id,channel,created_at,updated_at) "
+                     "VALUES ('l','b','amazon','now','now')")
+        listing = {"id": "l"}
+        raw = {"provider": "amazon_scrape"}
+        first = ListingSnapshot(price=10, category_rank=100, subcategory_rank=7, raw=raw)
+        _record_snapshot(conn, listing, first)
+        second = ListingSnapshot(category_rank=400, status="partial", raw=raw)
+        _record_snapshot(conn, listing, second)
+        rows = conn.execute("SELECT price, category_rank, subcategory_rank, units_est, revenue_est FROM sales_metrics").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [(10, 400, 7, 50, 500)])
+        _record_snapshot(conn, listing, ListingSnapshot(in_stock=False, status="partial", raw=raw))
+        row = conn.execute("SELECT price, revenue_est FROM sales_metrics").fetchone()
+        self.assertEqual(tuple(row), (None, None))
+
     def test_backfill_is_idempotent_and_preserves_observed_estimates(self):
         conn = sqlite3.connect(":memory:")
         conn.row_factory = sqlite3.Row
@@ -505,7 +524,7 @@ class SalesSummaryChannelCoverageTests(unittest.TestCase):
             """
         )
 
-        result = sales_summary(brand_id="b1", days=30, conn=self.conn)
+        result = sales_summary(brand_id="b1", days=30, end_date="2026-09-19", conn=self.conn)
 
         self.assertEqual(10, result["global_metrics"]["category_rank_avg"])
         self.assertEqual(3, result["global_metrics"]["subcategory_rank_avg"])

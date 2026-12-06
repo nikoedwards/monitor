@@ -759,6 +759,7 @@ function invalidateSales(qc: ReturnType<typeof useQueryClient>) {
   qc.invalidateQueries({ queryKey: ["sales-summary"] });
   qc.invalidateQueries({ queryKey: ["sales-metrics"] });
   qc.invalidateQueries({ queryKey: ["sales-listings"] });
+  qc.invalidateQueries({ queryKey: ["sales-listing-history"] });
   qc.invalidateQueries({ queryKey: ["sales-changes"] });
 }
 

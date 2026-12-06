@@ -11,7 +11,8 @@ import sqlite3
 
 from ...util import canonical_url, clean_text, new_id, today, utc_now
 from . import pick_provider
-from .base import ListingRef, ListingSnapshot, canonicalize_metric_changes, metric_rank_value
+from .estimates import estimate_amazon_sales
+from .base import ListingRef, ListingSnapshot, canonicalize_metric_changes, metric_rank_value, sales_write
 
 # Channels that have an automated provider (others are manual-entry only).
 AUTOMATED_CHANNELS = ("amazon", "dtc", "other_ecom")
@@ -145,18 +146,19 @@ def _merge_changes(existing: list[dict], current: list[dict]) -> list[dict]:
 
 def _record_snapshot(conn: sqlite3.Connection, listing: dict, snap: ListingSnapshot) -> dict:
     """Insert today's metric row (replacing any existing one) and detect changes."""
+    with sales_write(conn):
+        # Mapping and monitor state may have changed while the fetch was running.
+        row = conn.execute("SELECT * FROM sales_listings WHERE id = ?", (listing["id"],)).fetchone()
+        if not row:
+            return {"changed": False, "status": "removed"}
+        return _save_daily_metric(conn, dict(row), snap)
+
+
+def _save_daily_metric(conn: sqlite3.Connection, listing: dict, snap: ListingSnapshot) -> dict:
     now = utc_now()
     day = today()
     config = json.loads(listing.get("config_json") or "{}")
     old_fp = config.get("fingerprint") or {}
-    new_fp = snap.fingerprint_fields()
-
-    changes: list[dict] = []
-    change_score = 0.0
-    if old_fp:
-        changes = _diff_fingerprint(old_fp, new_fp)
-        change_score = round(len(changes) / max(1, len(new_fp)), 4)
-
     # A blocked retry must not erase a useful snapshot captured earlier today.
     existing_today = conn.execute(
         "SELECT * FROM sales_metrics WHERE link_id = ? AND snapshot_date = ? LIMIT 1",
@@ -184,6 +186,40 @@ def _record_snapshot(conn: sqlite3.Connection, listing: dict, snap: ListingSnaps
             (now, snap.status, snap.error, now, listing["id"]),
         )
         return {"changed": False, "status": snap.status, "preserved": True}
+
+    # A second public-page capture can have a valid rank but no offer, or
+    # vice versa. Merge observations only within this listing's UTC day.
+    if existing_today and snap.raw.get("provider") == "amazon_scrape" and existing_today["source"] == "scrape":
+        prior = dict(existing_today)
+        if snap.price is None and snap.in_stock is not False and prior.get("price") is not None:
+            snap.price = prior["price"]
+            snap.currency = prior.get("currency") or snap.currency
+        same_category = not (snap.category_name and prior.get("category_name")
+                             and snap.category_name != prior["category_name"])
+        if snap.category_rank is None:
+            snap.category_rank = metric_rank_value(prior)
+            snap.category_name = prior.get("category_name") or ""
+        if same_category and snap.subcategory_rank is None:
+            snap.subcategory_rank = prior.get("subcategory_rank")
+            snap.subcategory_name = prior.get("subcategory_name") or ""
+        if snap.category_rank is not None:
+            snap.rank = snap.bsr = snap.category_rank
+            estimate = estimate_amazon_sales(rank=snap.rank, price=snap.price,
+                                             marketplace=listing.get("marketplace") or "US")
+            if estimate:
+                for key, value in estimate.items():
+                    setattr(snap, key, value)
+        for field in ("rating", "review_count", "in_stock"):
+            if getattr(snap, field) is None and prior.get(field) is not None:
+                setattr(snap, field, prior[field])
+
+    new_fp = snap.fingerprint_fields()
+
+    changes: list[dict] = []
+    change_score = 0.0
+    if old_fp:
+        changes = _diff_fingerprint(old_fp, new_fp)
+        change_score = round(len(changes) / max(1, len(new_fp)), 4)
 
     # Dedupe: one metric row per listing per day. Keep a same-day event's
     # original baseline when a refresh captures a second value.

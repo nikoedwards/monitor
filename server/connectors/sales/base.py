@@ -8,8 +8,31 @@ the two methods; the runner stays provider-agnostic.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Mapping, Optional
+
+
+# Sales-only mapping bucket; real product IDs are generated UUIDs.
+OTHER_PRODUCT_ID = "__other__"
+
+
+@contextmanager
+def sales_write(conn: sqlite3.Connection):
+    """Keep listing and metric writes together, including in an outer transaction."""
+    if not conn.in_transaction:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            yield
+        return
+    conn.execute("SAVEPOINT sales_write")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK TO sales_write")
+        raise
+    finally:
+        conn.execute("RELEASE sales_write")
 
 
 def metric_rank_value(values: Mapping[str, object]):
