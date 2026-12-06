@@ -12,7 +12,7 @@ from .fetchers import FetchError, fetch_text
 SOURCES = {
     "plaud_hk": ("https://hk.plaud.ai/", "https://hk.plaud.ai/blogs/news.atom",
                  "https://vastworld.com.hk/en/blogs/news.atom"),
-    "plaud_sg": ("https://sea.plaud.ai/", "https://sea.plaud.ai/blogs/news.atom"),
+    "plaudsg": ("https://sea.plaud.ai/", "https://sea.plaud.ai/blogs/news.atom"),
     "plaud_fr": ("https://fr.plaud.ai/", "https://fr.plaud.ai/blogs/news.atom"),
 }
 

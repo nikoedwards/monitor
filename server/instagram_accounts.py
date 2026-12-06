@@ -32,7 +32,7 @@ PLAUD_ACCOUNTS = (
     ("plaud.korea", "韩国", "https://kr.plaud.ai/"),
     ("plaudtaiwan", "台湾", "https://tw.plaud.ai/"),
     ("plaud_hk", "香港", "https://hk.plaud.ai/"),
-    ("plaud_sg", "新加坡／东南亚", "https://sg.plaud.ai/"),
+    ("plaudsg", "新加坡／东南亚", "https://www.facebook.com/plaud.sg"),
     ("plaudai_india", "印度", "https://in.plaud.ai/"),
     ("plaud_uk", "英国", "https://uk.plaud.ai/"),
     ("plaud_deutschland", "德国", "https://de.plaud.ai/"),
@@ -47,10 +47,26 @@ def seed_plaud_accounts(conn):
     if not brand:
         return
     key = f"migration.plaud_regional_instagram.v1.{brand['id']}"
-    if conn.execute("SELECT 1 FROM settings WHERE key = ?", (key,)).fetchone():
+    correction = f"migration.plaud_instagram_sg_handle.v2.{brand['id']}"
+    seeded = conn.execute("SELECT 1 FROM settings WHERE key = ?", (key,)).fetchone()
+    corrected = conn.execute("SELECT 1 FROM settings WHERE key = ?", (correction,)).fetchone()
+    if seeded and corrected:
         return
     existing = {profile_handle(row["url"]): row for row in account_links(conn, brand["id"])}
     now = utc_now()
+    if not corrected:
+        old = existing.get("plaud_sg")
+        if old and "plaudsg" not in existing:
+            url = "https://www.instagram.com/plaudsg/"
+            config = json.loads(old["config_json"] or "{}")
+            config.update(previous_profile_url=old["url"], verification_url="https://www.facebook.com/plaud.sg")
+            conn.execute("UPDATE links SET url=?, canonical_url=?, config_json=?, last_collect_at=NULL, "
+                         "last_status=NULL, last_error=NULL, updated_at=? WHERE id=?",
+                         (url, canonical_url(url), json.dumps(config, ensure_ascii=False), now, old["id"]))
+            existing["plaudsg"] = conn.execute("SELECT * FROM links WHERE id=?", (old["id"],)).fetchone()
+        conn.execute("INSERT INTO settings(key,value,updated_at) VALUES (?,'done',?)", (correction, now))
+    if seeded:
+        return
     for handle, region, source in PLAUD_ACCOUNTS:
         row = existing.get(handle)
         if row:

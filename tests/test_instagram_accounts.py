@@ -32,7 +32,7 @@ class InstagramAccountsTest(unittest.TestCase):
     def test_seed_preserves_identity_metadata_edits_and_deletions(self):
         self.assertEqual(len(self.links), 12)
         self.assertEqual(self.global_account["id"], self.links["plaud_official"])
-        updated = update_link(self.links["plaud_sg"], LinkUpdate(region="东南亚"), self.conn)
+        updated = update_link(self.links["plaudsg"], LinkUpdate(region="东南亚"), self.conn)
         self.assertEqual(updated["region"], "东南亚")
         self.assertTrue(updated["config"]["verification_url"])
         self.conn.execute("DELETE FROM links WHERE id=?", (self.links["plaud_uk"],))
@@ -40,8 +40,20 @@ class InstagramAccountsTest(unittest.TestCase):
         self.assertEqual(len(account_links(self.conn, "b")), 11)
         with self.assertRaises(HTTPException) as error:
             create_link(LinkIn(brand_id="b", dimension="marketing", channel="social", platform="instagram",
-                               url="https://www.instagram.com/PLAUD_SG/?ref=a"), self.conn)
+                               url="https://www.instagram.com/PLAUDSG/?ref=a"), self.conn)
         self.assertEqual(error.exception.status_code, 409)
+
+    def test_corrects_legacy_singapore_link_without_recreating_it(self):
+        link_id = self.links["plaudsg"]
+        self.conn.execute("DELETE FROM settings WHERE key='migration.plaud_instagram_sg_handle.v2.b'")
+        self.conn.execute("UPDATE links SET url='https://www.instagram.com/plaud_sg/', region='SG', "
+                          "status='paused', last_status='blocked' WHERE id=?", (link_id,))
+        seed_plaud_accounts(self.conn)
+        link = self.conn.execute("SELECT * FROM links WHERE id=?", (link_id,)).fetchone()
+        self.assertEqual((profile_handle(link["url"]), link["status"], link["region"]), ("plaudsg", "paused", "SG"))
+        self.assertIsNone(link["last_status"])
+        self.assertIn("https://www.facebook.com/plaud.sg", link["config_json"])
+        self.assertEqual(len(account_links(self.conn, "b")), 12)
 
     @patch("server.connectors.social._public_social_posts", side_effect=FetchError("HTTP 429"))
     @patch("server.connectors.social_api._get")
@@ -165,7 +177,7 @@ class InstagramAccountsTest(unittest.TestCase):
                           "link_id": self.links[handle], "body": "Plaud post", "metrics": {"likes": 4},
                           "occurred_at": "2026-12-01", "url": f"https://www.instagram.com/{path}/"})
         base = dict(brand_id="b", channel="social", platform="instagram", start_date="2026-12-01", end_date="2026-12-06")
-        for handle, count in [(None, 2), ("plaud_official", 1), ("plaud_japan", 2), ("plaud_sg", 0)]:
+        for handle, count in [(None, 2), ("plaud_official", 1), ("plaud_japan", 2), ("plaudsg", 0)]:
             link_id = self.links.get(handle)
             with self.subTest(handle=handle):
                 feed = list_records(conn=self.conn, **base, link_id=link_id)["records"]
