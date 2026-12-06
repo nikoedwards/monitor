@@ -4,6 +4,7 @@ import { TrendChart, Bars } from "../components/charts";
 import { RecordList } from "../components/RecordList";
 import { Badge, Button, Card, EmptyState, InfoHint, Modal, SectionTitle, SegmentGroup, Spinner, StatCard } from "../components/ui";
 import { MonitorStatus, SocialAccountStatus } from "../components/MonitorStatus";
+import { CreatorContentInsights } from "../components/CreatorContentInsights";
 import { CreatorSourceStatus } from "../components/CreatorSourceStatus";
 import { CreatorCollectionLogic } from "../components/CreatorCollectionLogic";
 import { TimeRangePicker } from "../components/TimeRangePicker";
@@ -244,6 +245,13 @@ export default function Marketing() {
         </div>
       )}
 
+      {isCreators && <Card>
+        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,2.4fr)_minmax(220px,1fr)]">
+          <CreatorContentInsights brandId={brandId} range={range} />
+          {summary.creator_analysis && <CreatorDataAnalysis data={summary.creator_analysis} />}
+        </div>
+      </Card>}
+
       {!isCommunity && summary.total_reach > 0 && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <StatCard label="预估总触达" value={fmtNum(summary.total_reach)} tone="accent" hint="按媒体月流量估算，同一媒体仅计一次" />
@@ -336,11 +344,10 @@ export default function Marketing() {
         </Card>
       )}
 
-      <Card>
-        <SectionTitle title="智能总结" subtitle={isCreators ? "按所选时段分析达人内容的平台分布、赞助标记和播放表现" : isCommunity ? "查看用户反复提及的体验、具体诉求和原文依据" : "基于所选时间范围与渠道的记录，由大模型生成要点 / 情绪 / 代表内容"} />
-        {isCreators && summary.creator_analysis && <CreatorDataAnalysis data={summary.creator_analysis} />}
+      {!isCreators && <Card>
+        <SectionTitle title="智能总结" subtitle={isCommunity ? "查看用户反复提及的体验、具体诉求和原文依据" : "基于所选时间范围与渠道的记录，由大模型生成要点 / 情绪 / 代表内容"} />
         <SmartSummary brandId={brandId} dimension="marketing" channel={activeChannel} range={range} filters={{ platform: activeChannel === "social" && socialPlatform !== "all" ? socialPlatform : undefined, platforms: isCommunity && hidden.size ? (() => { const visible = (summary?.by_platform || []).map((item: any) => item.platform).filter((item: string) => item && !hidden.has(item)); return visible.length ? visible : ["__none__"]; })() : undefined, publication_domain: selectedPublication?.domain, publication_name: selectedPublication?.name }} />
-      </Card>
+      </Card>}
 
       <Card>
         <SectionTitle title={view === "channel" ? `${channelName}内容流` : "营销内容流"} subtitle={isCommunity ? "勾选上方来源可在此显示/隐藏对应内容" : "按渠道筛选的真实采集内容"} />
@@ -387,27 +394,30 @@ function CreatorDataAnalysis({ data }: { data: CreatorAnalysis }) {
   const { total, leading_platforms, leading_count, sponsor_classified, sponsor_tagged, measured_views, total_views, peak } = data;
   const leaders = leading_platforms.map((key) => PLATFORM_LABEL[key] || key).join("、");
   return (
-    <section className="mb-4 border-b pb-4" style={{ borderColor: "var(--hairline)" }} aria-label="数据分析">
+    <section className="min-w-0 rounded-lg bg-[var(--bg-soft)] p-4" aria-label="样本概况">
       <div className="flex flex-wrap items-baseline gap-2">
-        <h3 className="text-[14px] font-semibold">数据分析</h3>
+        <h3 className="text-[14px] font-semibold">样本概况</h3>
         <span className="text-[12px]" style={{ color: "var(--mute)" }}>
           {total ? `${total === 1000 ? "最近" : "本期"} ${total.toLocaleString("zh-CN")} 条达人内容` : "所选时段暂无达人内容"}
         </span>
       </div>
-      {total > 0 && <dl className="grid gap-4 mt-3 sm:grid-cols-3 text-[13px]">
+      {total > 0 && <dl className="grid gap-4 mt-4 sm:grid-cols-3 lg:grid-cols-1 text-[13px]">
         <div>
           <dt style={{ color: "var(--mute)" }}>主要平台</dt>
           <dd className="my-1 text-lg font-semibold">{leaders || "平台未知"}</dd>
+          {leaders && <ShareBar fraction={leading_count / total} />}
           {leaders && <dd>{leading_platforms.length > 1 ? "并列第一，各" : "收录 "}{leading_count} 条，占样本 {share.format(leading_count / total)}</dd>}
         </div>
         <div>
           <dt style={{ color: "var(--mute)" }}>带赞助标记的内容</dt>
           <dd className="my-1 text-lg font-semibold">{sponsor_classified ? share.format(sponsor_tagged / sponsor_classified) : "暂无判定"}</dd>
+          {sponsor_classified > 0 && <ShareBar fraction={sponsor_tagged / sponsor_classified} />}
           <dd>已判定 {sponsor_classified} 条{ sponsor_classified > 0 && `，其中 ${sponsor_tagged} 条带标记` }{sponsor_classified < total && `，${total - sponsor_classified} 条待判定`}</dd>
         </div>
         <div className="min-w-0">
           <dt style={{ color: "var(--mute)" }}>最高单条播放占比</dt>
           <dd className="my-1 text-lg font-semibold">{peak ? share.format(peak.views / total_views) : measured_views ? "总播放为 0" : "暂无读数"}</dd>
+          {peak && <ShareBar fraction={peak.views / total_views} />}
           <dd>{measured_views} 条有播放读数{peak && `，其中单条最高 ${peak.views.toLocaleString("zh-CN")} 次`}</dd>
           {peak?.title && <dd className="mt-1 truncate" title={peak.title}>{/^https?:\/\//i.test(peak.url)
             ? <a href={peak.url} target="_blank" rel="noreferrer" className="hover:underline" style={{ color: "var(--accent)" }}>{peak.title}</a>
@@ -416,6 +426,12 @@ function CreatorDataAnalysis({ data }: { data: CreatorAnalysis }) {
       </dl>}
     </section>
   );
+}
+
+function ShareBar({ fraction }: { fraction: number }) {
+  return <dd aria-hidden="true" className="mb-2 h-1 overflow-hidden rounded-full bg-[var(--hairline)]">
+    <div className="h-full rounded-full bg-[var(--accent)]" style={{ width: `${fraction * 100}%` }} />
+  </dd>;
 }
 
 function marketingDeltaLabel(delta: any): string {

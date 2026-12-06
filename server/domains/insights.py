@@ -438,6 +438,8 @@ def insights_summary(brand_id: str | None = None, dimension: str | None = None, 
     namespace = "insights-voc-v3" if dimension == "voc" else "insights"
     if dimension == "marketing" and channel == "community":
         namespace = "insights-community-v2"
+    elif channel == "creators" and dimension != "voc":
+        namespace = "insights-creators-v2"
     cache_key = namespace + ":" + "|".join((brand_id or "", dimension or "", channel or "", start, end, filter_key))
     background = background and dimension in {"marketing", "voc"}
     cached = ai.get_cached_summary(conn, cache_key) if background or not refresh else None

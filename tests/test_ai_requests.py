@@ -107,3 +107,20 @@ class AiRequestTests(unittest.TestCase):
         self.assertEqual(stats["total_views"], 0)
         self.assertIsNone(stats["peak"])
         self.assertEqual(stats["sponsor_classified"], 0)
+
+    def test_creator_cases_must_quote_the_cited_record(self):
+        records = [{"title": "A week of field notes", "body": "I compared the two transcripts.",
+                    "author": "Reporter", "platform": "youtube", "url": "https://example.org/week"},
+                   {"title": "Another post"}]
+        case = {"id": "R1", "quote": "compared the two transcripts", "title": "对照两份转写",
+                "format": "对比实测", "observation": "并列转写结果", "value": "读者可以自行判断差异",
+                "adaptation": "用同一段录音对比两种设置", "url": "invented"}
+        rows = [{**case, "id": "R2"}, {**case, "id": "R3"}, {**case, "quote": "invented"},
+                {**case, "value": ""}, case, case]
+        with patch.object(ai, "get_config", return_value={}), patch.object(ai, "call_llm", return_value=json.dumps({"creator_cases": rows})):
+            result = ai.summarize_records(None, records, {"channel": "creators"})
+        self.assertEqual(1, len(result["creator_cases"]))
+        saved = result["creator_cases"][0]
+        self.assertEqual(records[0]["url"], saved["source"]["url"])
+        self.assertEqual("Reporter", saved["source"]["author"])
+        self.assertEqual(case["quote"], saved["quote"])

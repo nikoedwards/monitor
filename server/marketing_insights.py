@@ -9,6 +9,21 @@ LABELS = {"media": "媒体", "creators": "达人", "community": "社群", "socia
 EMPTY = "本期证据不足，暂无可确认的营销洞察。"
 
 
+def creator_content_case(row, sources: dict) -> dict | None:
+    if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+        return None
+    source = sources.get(row["id"])
+    fields = ("format", "title", "observation", "value", "adaptation", "quote")
+    if not source or not all(isinstance(row.get(k), str) and row[k].strip() for k in fields):
+        return None
+    case = {k: row[k].strip() for k in fields}
+    quote = " ".join(case["quote"].split())
+    if not any(quote in " ".join((source.get(k) or "").split()) for k in ("title", "body")):
+        return None
+    case["source"] = {k: source.get(k) for k in ("title", "author", "platform", "url")}
+    return case
+
+
 def creator_data_analysis(records: list[dict]) -> dict:
     platforms = Counter()
     tagged = classified = measured = total_views = 0
