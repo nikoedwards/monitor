@@ -11,7 +11,7 @@ from server.domains.brands import create_link, update_link
 from server.domains.content import list_records, marketing_summary
 from server.domains.insights import _summary_records
 from server.instagram_accounts import account_links, profile_handle, seed_plaud_accounts
-from server.instagram_worker import manifest, apply_result, capture
+from server.instagram_worker import manifest, apply_result, capture, import_verified
 from server.instagram_sources import Embeds
 from server.records import insert_record
 from server.schemas import LinkIn, LinkUpdate
@@ -101,6 +101,19 @@ class InstagramAccountsTest(unittest.TestCase):
                                                 "_social_link_id": self.links["plaud_japan"]})
         fetch.assert_called_once_with("instagram", "https://www.instagram.com/plaud_japan/")
         self.assertEqual(self.conn.execute("SELECT count(*) FROM links WHERE last_collect_at IS NOT NULL").fetchone()[0], 1)
+
+    def test_verified_backfill_is_scoped_idempotent_and_preserves_scheduler_clock(self):
+        item = {"url": "https://www.instagram.com/plaud_hk/reel/BA/",
+                "published_at": "2025-12-01T03:00:00Z", "title": "Verified post"}
+        link_id = self.links["plaud_hk"]
+        with self.assertRaises(ValueError):
+            import_verified(self.conn, [item, {**item, "url": item["url"].replace("plaud_hk", "someone")}])
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM records").fetchone()[0], 0)
+        self.assertEqual(import_verified(self.conn, [item])[0]["status"], "created")
+        self.assertEqual(import_verified(self.conn, [item])[0]["status"], "existing")
+        row, = self.conn.execute("SELECT * FROM records")
+        self.assertEqual((row["region"], row["link_id"], row["external_id"]), ("香港", link_id, f"b:{link_id}:instagram:64"))
+        self.assertIsNone(self.conn.execute("SELECT last_collect_at FROM links WHERE id=?", (link_id,)).fetchone()[0])
 
     def test_publisher_embed_requires_matching_attribution_and_post_time(self):
         url = "https://www.instagram.com/reel/BA/"

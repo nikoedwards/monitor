@@ -7,6 +7,7 @@ import json
 import re
 import sys
 from dataclasses import asdict
+from datetime import datetime, timezone
 
 from .instagram_accounts import profile_handle
 from .instagram_sources import SOURCES as PUBLISHERS, scan_sources
@@ -110,6 +111,49 @@ def apply_result(conn, result):
     return {"status": status, "created": count}
 
 
+def import_verified(conn, items):
+    """Backfill operator-verified permalinks without changing the automatic collection clock."""
+    from .connectors.creators.base import CreatorPost
+    from .connectors.public_social import _instagram_shortcode_id
+    from .connectors.social import _payload
+    from .records import insert_record_if_new
+    from .util import utc_now
+
+    links = {profile_handle(row["url"]): dict(row) for row in conn.execute("""
+        SELECT l.* FROM links l JOIN brands b ON b.id=l.brand_id
+        WHERE lower(b.slug)='plaud' AND l.dimension='marketing' AND l.channel='social'
+        AND l.platform='instagram' AND l.status='active'
+    """)}
+    rows = []
+    for item in items:
+        url = item["url"]
+        match = re.fullmatch(r"https://www\.instagram\.com/([a-z0-9._]+)/(p|reel|tv)/([A-Za-z0-9_-]{1,32})/", url)
+        if not match or match[1] not in PUBLISHERS or match[1] not in links:
+            raise ValueError("Expected an active Plaud regional account's author-qualified permalink")
+        handle, kind, code = match.groups()
+        published = datetime.fromisoformat(item["published_at"].replace("Z", "+00:00"))
+        if published.tzinfo is None or published > datetime.now(timezone.utc):
+            raise ValueError("Expected the original post timestamp with timezone")
+        title = item["title"].strip()
+        if not title or len(title) > 300:
+            raise ValueError("Expected a short verified title")
+        link = links[handle]
+        post = CreatorPost(platform="instagram", external_id=_instagram_shortcode_id(code) or code,
+                           url=f"https://www.instagram.com/{kind}/{code}/", author=handle,
+                           author_handle=handle, author_url=link["url"], title=title, body=title,
+                           occurred_at=published.astimezone(timezone.utc).isoformat(),
+                           raw={"provider": "verified_instagram_permalink", "evidence_url": url,
+                                "verified_at": utc_now()})
+        payload = _payload({"id": link["brand_id"]}, link, post)
+        payload["region"] = link["region"]
+        rows.append((code, payload))
+    result = []
+    for code, payload in rows:
+        inserted = insert_record_if_new(conn, payload)
+        result.append({"post": code, "status": "created" if inserted else "existing"})
+    return result
+
+
 def read_batch():
     raw = sys.stdin.buffer.read(MAX_INPUT + 1)
     if len(raw) > MAX_INPUT:
@@ -134,5 +178,10 @@ if __name__ == "__main__":
             with db() as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 print(json.dumps(apply_result(conn, result)), flush=True)
+    elif mode == "import-verified":
+        items = read_batch()
+        with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            print(json.dumps(import_verified(conn, items)), flush=True)
     else:
-        raise SystemExit("Expected manifest, capture or apply")
+        raise SystemExit("Expected manifest, capture, apply or import-verified")

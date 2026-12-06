@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-case "${1:-}" in manifest|apply) ;; *) exit 2 ;; esac
+case "${1:-}" in manifest|apply|import-verified) ;; *) exit 2 ;; esac
 umask 077
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT

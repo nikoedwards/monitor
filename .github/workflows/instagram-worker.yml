@@ -2,6 +2,11 @@ name: Collect queued Instagram accounts
 
 on:
   workflow_dispatch:
+    inputs:
+      verified_posts:
+        description: Optional JSON array of verified author-qualified permalinks with published_at and title
+        required: false
+        type: string
   schedule:
     - cron: '19 * * * *'
 
@@ -42,6 +47,14 @@ jobs:
           MONITOR_COLLECTOR_MAX_RSS_MB: '1400'
         run: |
           python -m server.instagram_worker capture < "$RUNNER_TEMP/accounts.json" > "$RUNNER_TEMP/posts.json"
+      - name: Import verified original posts
+        if: github.event_name == 'workflow_dispatch' && inputs.verified_posts != ''
+        env:
+          SSH_HOST: ${{ secrets.ALIYUN_MONITOR_HOST }}
+          SSH_KEY: ${{ secrets.ALIYUN_MONITOR_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.ALIYUN_MONITOR_KNOWN_HOSTS }}
+          VERIFIED_POSTS: ${{ inputs.verified_posts }}
+        run: printf '%s' "$VERIFIED_POSTS" | bash deploy/aliyun/instagram-worker-ssh.sh import-verified
       - name: Apply results to current accounts
         if: steps.queue.outputs.count != '0'
         env: *ssh
