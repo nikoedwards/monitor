@@ -12,7 +12,7 @@ from fastapi import HTTPException
 
 from ..db import db as _db
 from ..app_identity import app_record_allowed, configured_app_ids
-from ..brand_identity import PROFILES, creator_visible, profile
+from ..brand_identity import PROFILES, official_creator_scope, official_record, creator_visible, profile
 from ..records import record_to_dict
 from ..relevance import (
     comu_search_candidate,
@@ -132,6 +132,7 @@ def query_records(conn: sqlite3.Connection, filters: dict, limit: int = 200, *,
     records: list[dict] = []
     brand_names: dict[str, str] = {}
     brand_configs: dict[str, dict] = {}
+    official_scopes = {}
     creator_brands: dict[str, dict] = {}
     creator_products: dict[str, list[dict]] = {}
     creator_product_queries_cache: dict[str, list[str]] = {}
@@ -204,6 +205,10 @@ def query_records(conn: sqlite3.Connection, filters: dict, limit: int = 200, *,
         if row["channel"] == "creators" or row["data_type"] == "creator_post":
             brand_id = row["brand_id"] or ""
             if brand_id:
+                if brand_id not in official_scopes:
+                    official_scopes[brand_id] = official_creator_scope(conn, brand_id)
+                if official_record(official_scopes[brand_id], item):
+                    continue
                 if brand_id not in creator_brands:
                     try:
                         brand_row = conn.execute("SELECT id, name, monitoring_keywords_json FROM brands WHERE id = ?", (brand_id,)).fetchone()

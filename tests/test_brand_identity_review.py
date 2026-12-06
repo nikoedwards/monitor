@@ -64,3 +64,16 @@ class BrandReviewTests(unittest.TestCase):
         review_legacy_ads(self.conn)
         self.assertEqual(["good"], [r["id"] for r in self.conn.execute("SELECT id FROM visible_ad_entities")])
         self.assertEqual(2, self.conn.execute("SELECT COUNT(*) FROM ad_entities").fetchone()[0])
+
+    def test_regional_official_post_stays_exclusively_in_social(self):
+        reconcile_marketing_sources(self.conn)
+        for rid, channel, source in (("official", "social", "social_accounts"), ("duplicate", "creators", "instagram_listening"),
+                                     ("creator", "creators", "instagram_listening")):
+            insert_record(self.conn, {"id":rid, "brand_id":"bee", "channel":channel, "dimension":"marketing",
+                          "source_id":source, "platform":"instagram", "title":"My Bee Pioneer",
+                          "data_type":"creator_post" if channel=="creators" else "social_post",
+                          "url":"https://www.instagram.com/p/" + ("B" if rid=="creator" else "A"),
+                          "metrics":{"author_handle":"reviewer" if rid=="creator" else "bee.computer"},
+                          "raw":{"brand_review_v1":{"brand":"bee","relevant":True}}})
+        rows = query_records(self.conn, {"brand_id":"bee"}, limit=10)
+        self.assertEqual({"official","creator"}, {row["id"] for row in rows})

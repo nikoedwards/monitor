@@ -4,7 +4,7 @@ import logging
 import time
 
 from . import ai
-from .brand_identity import PROFILES, content_text, identity_level, profile
+from .brand_identity import PROFILES, official_creator_scope, official_record, content_text, identity_level, profile
 from .db import db
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,7 @@ def review_batch(conn, limit=16):
     keys = tuple(PROFILES)
     slots = ",".join("?" for _ in keys)
     rows = conn.execute(f"""
-        SELECT r.id, r.title, r.body, r.raw_json, b.name
+        SELECT r.id, r.brand_id, r.platform, r.url, r.metrics_json, r.title, r.body, r.raw_json, b.name
         FROM records r JOIN brands b ON b.id=r.brand_id
         WHERE r.channel='creators' AND lower(b.name) IN ({slots})
           AND json_valid(r.raw_json)
@@ -31,13 +31,15 @@ def review_batch(conn, limit=16):
           AND COALESCE(json_extract(r.raw_json,'$.brand_review_retry_at'),0) <= unixepoch()
         ORDER BY r.occurred_at DESC, r.id LIMIT ?
     """, (*keys, limit)).fetchall()
-    inputs, decisions = {}, {}
+    inputs, decisions, official_scopes = {}, {}, {}
     for row in rows:
         key = profile(dict(row))
         raw = json.loads(row["raw_json"])
         record = {**dict(row), "raw": raw}
         text = content_text(record)[:4200]
-        if raw.get("official_account_brand") or identity_level(key, content_text(record)) == "absent":
+        if row["brand_id"] not in official_scopes:
+            official_scopes[row["brand_id"]] = official_creator_scope(conn, row["brand_id"])
+        if official_record(official_scopes[row["brand_id"]], record) or raw.get("official_account_brand") or identity_level(key, content_text(record)) == "absent":
             decisions[row["id"]] = {"brand": key, "relevant": False, "method": "identity"}
         else:
             inputs[row["id"]] = {"id": row["id"], "brand": key, "description": PROFILES[key][2], "text": text}

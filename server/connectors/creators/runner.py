@@ -11,7 +11,7 @@ import json
 import re
 import sqlite3
 
-from ...brand_identity import PROFILES, content_text, creator_visible, identity_level, profile
+from ...brand_identity import PROFILES, official_creator_scope, official_record, is_official_creator, content_text, creator_visible, identity_level, profile
 from ...util import clean_text, new_id, utc_now
 from ..collectors import brand_queries
 from ..base import CollectionBatch
@@ -194,7 +194,10 @@ def _collect_platform(conn: sqlite3.Connection, brand: dict, platform: str) -> l
     payloads = CollectionBatch(status=getattr(posts, "status", "ok"), error=getattr(posts, "error", ""))
     key = profile(brand)
     ai_available = None
+    official = official_creator_scope(conn, brand.get("id")) if posts else (set(), set())
     for post in posts:
+        if is_official_creator(official, post.platform, post.author_handle, post.author_url, post.url):
+            continue
         collab = detect_collaboration(f"{post.title} {post.body}", brand, signals)
         product_matches = match_record_to_products(
             {
@@ -279,8 +282,11 @@ def rebuild_roster(conn: sqlite3.Connection, brand_id: str) -> int:
 
     brand_row = conn.execute("SELECT name FROM brands WHERE id = ?", (brand_id,)).fetchone()
     brand_key = profile(dict(brand_row)) if brand_row else ""
+    official = official_creator_scope(conn, brand_id)
     agg: dict[tuple[str, str], dict] = {}
     for row in rows:
+        if official_record(official, dict(row)):
+            continue
         if brand_key in PROFILES:
             record = {**dict(row), "raw": json.loads(row["raw_json"] or "{}")}
             if not creator_visible(brand_key, record):

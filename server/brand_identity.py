@@ -68,3 +68,52 @@ def advertiser_relevant(key, name, body, raw, urls=()):
         return True
     legal_name = re.sub(r"(?:[ ,.]+(?:llc|inc|ltd|limited|corp|gmbh)\.?)+$", "", (name or "").strip().casefold())
     return legal_name == key or (key == "omi" and legal_name == "based hardware")
+
+
+def official_creator_scope(conn, brand_id):
+    """Account and post identities from this brand's own social sources."""
+    import sqlite3
+    from urllib.parse import urlsplit
+    handles = set()
+    try:
+        links = conn.execute("SELECT platform,url FROM links WHERE brand_id=? AND channel='social'", (brand_id,))
+        for platform, url in links:
+            try:
+                parts = urlsplit(url or "").path.strip("/").split("/")
+            except ValueError:
+                continue
+            handle = parts[-1] if platform == "youtube" else parts[0]
+            if handle:
+                handles.add((platform, handle.lstrip("@").casefold()))
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+    posts = set()
+    for platform, url in conn.execute("SELECT platform,url FROM records WHERE brand_id=? AND source_id='social_accounts' "
+                                      "AND channel='social' AND url IS NOT NULL", (brand_id,)):
+        posts.add((platform, url.rstrip("/")))
+    return handles, posts
+
+
+def is_official_creator(scope, platform, author_handle, author_url, url):
+    from urllib.parse import urlsplit
+    handles, posts = scope
+    if url and (platform, url.rstrip("/")) in posts:
+        return True
+    handle = (author_handle or "").lstrip("@").casefold()
+    if handle and (platform, handle) in handles:
+        return True
+    if author_url:
+        try:
+            path = urlsplit(author_url).path.rstrip("/").split("/")[-1]
+        except ValueError:
+            return False
+        return (platform, path.lstrip("@").casefold()) in handles
+    return False
+
+
+def official_record(scope, record):
+    import json
+    metrics = record.get("metrics") or json.loads(record.get("metrics_json") or "{}")
+    return is_official_creator(scope, record.get("platform"), metrics.get("author_handle"),
+                               metrics.get("author_url"), record.get("url"))

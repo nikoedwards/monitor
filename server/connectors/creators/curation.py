@@ -13,7 +13,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from urllib.parse import unquote, urlparse
 
-from ...brand_identity import PROFILES, creator_visible, profile
+from ...brand_identity import PROFILES, official_creator_scope, official_record, creator_visible, profile
 from ...util import clean_text, new_id, utc_now
 
 CURATION_PLATFORMS = ("youtube", "instagram", "tiktok", "x")
@@ -120,6 +120,7 @@ def rebuild_candidates(conn: sqlite3.Connection, brand_id: str) -> dict:
     ).fetchall()
     brand = conn.execute("SELECT name FROM brands WHERE id=?", (brand_id,)).fetchone()
     brand_key = profile(dict(brand)) if brand else ""
+    official = official_creator_scope(conn, brand_id)
     product_matches = _record_products(conn, brand_id)
     aggregated: dict[tuple[str, str], dict] = {}
     record_payloads: list[tuple[tuple[str, str], sqlite3.Row, dict, dict, list[dict]]] = []
@@ -129,6 +130,8 @@ def rebuild_candidates(conn: sqlite3.Connection, brand_id: str) -> dict:
             continue
         metrics = _json(row["metrics_json"], {})
         raw = _json(row["raw_json"], {})
+        if official_record(official, dict(row)):
+            continue
         if brand_key in PROFILES and not creator_visible(brand_key, {**dict(row), "raw": raw}):
             continue
         handle = clean_text(metrics.get("author_handle")) or clean_text(row["author"])
