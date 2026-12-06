@@ -18,7 +18,7 @@ import { TrendChart } from "../components/charts";
 import { SentimentBadge } from "../components/RecordList";
 import { Badge, Button, Card, EmptyState, Field, Input, Modal, SectionTitle, Spinner, StatCard, Textarea } from "../components/ui";
 import { TimeRangePicker } from "../components/TimeRangePicker";
-import { useSourceMutations, useVocMutations, useVocRecords, useVocSummary, useVoiceFeedbackSummaries } from "../lib/hooks";
+import { useMonitoringStatus, useSourceMutations, useVocMutations, useVocRecords, useVocSummary, useVoiceFeedbackSummaries } from "../lib/hooks";
 import type { CommunityPostSummary, RecordItem, VoiceEvidence, VoiceIssuePreview } from "../lib/api";
 import { useTimeRange } from "../lib/timeRange";
 import { fmtDateTime, fmtNum, TEAM_LABEL } from "../lib/format";
@@ -77,7 +77,7 @@ interface IssueCard {
 }
 
 const VOICE_SOURCES: { key: SourceKey; label: string; description: string; icon: typeof Database }[] = [
-  { key: "sales_reviews", label: "销售渠道评论", description: "Amazon、独立站等销售平台的商品评论", icon: ShoppingBag },
+  { key: "sales_reviews", label: "销售渠道评论", description: "每日收集已启用的 Amazon Listing 和独立站商品评论", icon: ShoppingBag },
   { key: "marketing_videos", label: "营销视频", description: "品牌官方账号发布的视频内容", icon: Video },
   { key: "social_posts_comments", label: "社交帖子与评论", description: "社交媒体、社区和论坛中的帖子、回复", icon: MessagesSquare },
   { key: "creator_comments", label: "红人视频与评论", description: "红人达人内容及其评论反馈", icon: UserRound },
@@ -338,6 +338,7 @@ export default function Voice() {
 
       <DataSourceModal
         open={sourceOpen}
+        brandId={brandId}
         onClose={() => setSourceOpen(false)}
         draft={sourceDraft}
         counts={sourceCounts}
@@ -484,7 +485,10 @@ function EvidenceMetadata({ evidence }: { evidence: VoiceEvidence }) {
   const platform = evidence.platform === "app_store" ? "App Store" : evidence.platform === "google_play" ? "Google Play" : evidence.platform;
   const source = evidence.source_key && SOURCE_LABEL[evidence.source_key];
   const rating = Number(evidence.rating);
-  const details = [platform || source, evidence.author, evidence.occurred_at && fmtDateTime(evidence.occurred_at), rating >= 1 && rating <= 5 ? `${rating}/5 星` : ""].filter(Boolean);
+  const time = evidence.occurred_at && fmtDateTime(evidence.occurred_at);
+  const details = [platform || source, evidence.text_scope === "excerpt" && "公开评论节选", evidence.author,
+    time && (evidence.date_basis === "first_observed" ? `首次采集 ${time}` : time),
+    rating >= 1 && rating <= 5 ? `${rating}/5 星` : ""].filter(Boolean);
   return <span className="text-[11px] break-words" style={{ color: "var(--mute)" }}>{details.join(" · ")}</span>;
 }
 
@@ -600,6 +604,7 @@ function P0Panel({ p0 }: { p0: any }) {
 
 function DataSourceModal({
   open,
+  brandId,
   onClose,
   draft,
   counts,
@@ -610,6 +615,7 @@ function DataSourceModal({
   onManual,
 }: {
   open: boolean;
+  brandId?: string;
   onClose: () => void;
   draft: SourceKey[];
   counts: Record<string, number>;
@@ -619,6 +625,10 @@ function DataSourceModal({
   onImport: () => void;
   onManual: () => void;
 }) {
+  const { data: monitoring } = useMonitoringStatus(open ? brandId : undefined, "voc");
+  const reviewSources: { id: string; name: string; last_status?: string; last_error?: string; last_collect_at?: string; item_count: number }[] =
+    monitoring?.sources?.filter((item: { id: string }) => ["amazon_reviews", "dtc_reviews"].includes(item.id)) || [];
+  const statusLabels: Record<string, string> = { ok: "完成", partial: "部分完成", error: "失败", skipped: "跳过" };
   return (
     <Modal open={open} onClose={onClose} title="数据来源" width={780}>
       <div className="flex items-start justify-between gap-3 mb-4">
@@ -670,6 +680,18 @@ function DataSourceModal({
         })}
       </div>
       {!draft.length && <p className="text-[12px] mt-3" style={{ color: "var(--danger)" }}>请至少选择一个数据来源。</p>}
+      {reviewSources.length > 0 && (
+        <details className="mt-4 text-[12px]" style={{ color: "var(--body)" }}>
+          <summary className="cursor-pointer">销售渠道采集状态 · {monitoring.scheduler.enabled ? "每日采集" : "定时采集已关闭"}</summary>
+          {reviewSources.map((source) => (
+            <div key={source.id} className="mt-2 pl-3">
+              <div>{source.name} · {statusLabels[source.last_status || ""] || "等待首次采集"} · 累计入库 {fmtNum(source.item_count)} 条</div>
+              {source.last_collect_at && <div>上次采集 {fmtDateTime(source.last_collect_at)}</div>}
+              {source.last_error && <div className="break-words">{source.last_error}</div>}
+            </div>
+          ))}
+        </details>
+      )}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-5 mt-5" style={{ borderTop: "1px solid var(--hairline)" }}>
         <div className="flex items-center gap-2">
           <Button size="sm" onClick={onImport}><FileUp size={14} />导入 CSV</Button>

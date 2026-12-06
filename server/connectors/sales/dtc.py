@@ -159,8 +159,9 @@ class ScrapeDtcProvider(SalesProvider):
             return [ListingRef(url=start)]
 
         root_host = host_key(start)
-        found: list[str] = []
-        seen: set[str] = set()
+        # Keep a directly configured product even when it recommends others.
+        found: list[str] = [canonical_url(start)] if _PRODUCT_PATH_RE.search(start) else []
+        seen: set[str] = set(found)
         for href in page.get("anchors", []):
             candidate = clean_external_link(page.get("final_url") or start, href)
             if (

@@ -19,10 +19,11 @@ CollectFn = Callable[[sqlite3.Connection, dict], list[dict]]
 class CollectionBatch(list):
     """Collected records plus a status that survives partial account failures."""
 
-    def __init__(self, records=(), *, status="ok", error=""):
+    def __init__(self, records=(), *, status="ok", error="", on_persisted=None):
         super().__init__(records)
         self.status = status
         self.error = error
+        self.on_persisted = on_persisted
 
 
 @dataclass
@@ -57,10 +58,24 @@ class ConnectorSpec:
 # The service runs one application worker. Serialize manual and scheduled reads
 # of the same account group without retaining a lock for every brand ever seen.
 _SOCIAL_LOCKS = tuple(threading.Lock() for _ in range(64))
+_REVIEW_RUNS: set[tuple[str, str]] = set()
+_REVIEW_LOCK = threading.Lock()
 
 
 def run_collector(conn: sqlite3.Connection, spec: ConnectorSpec, brand: dict) -> dict:
     """Execute a connector for a brand, persist new records, update source stats."""
+    if spec.id in ("amazon_reviews", "dtc_reviews"):
+        scope = (brand["id"], spec.id)
+        with _REVIEW_LOCK:
+            if scope in _REVIEW_RUNS:
+                return {"source_id": spec.id, "created": 0, "filtered": 0, "status": "skipped",
+                        "error": "销售渠道评论正在采集。"}
+            _REVIEW_RUNS.add(scope)
+        try:
+            return _run_collector(conn, spec, brand)
+        finally:
+            with _REVIEW_LOCK:
+                _REVIEW_RUNS.discard(scope)
     if spec.id == "social_accounts":
         lock = _SOCIAL_LOCKS[hash(brand.get("id")) % len(_SOCIAL_LOCKS)]
         if not lock.acquire(blocking=False):
@@ -151,6 +166,8 @@ def _run_collector(conn: sqlite3.Connection, spec: ConnectorSpec, brand: dict) -
             if insert_record_if_new(conn, payload) is not None:
                 created += 1
         result["created"] = created
+        if getattr(payloads, "on_persisted", None):
+            payloads.on_persisted(conn)
         result["status"] = getattr(payloads, "status", "ok")
         if getattr(payloads, "retry_after", None):
             result["retry_after"] = payloads.retry_after

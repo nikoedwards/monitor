@@ -12,12 +12,14 @@ import json
 import math
 import re
 import sqlite3
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
+
+from bs4 import BeautifulSoup
 
 from bs4 import BeautifulSoup
 
 from ...fetchers import FetchError, fetch_page
-from ...util import amazon_market, clean_text, extract_asin
+from ...util import amazon_market, clean_text, extract_asin, host_key, normalize_url
 from .base import ListingRef, ListingSnapshot, SalesProvider
 from .dtc import _is_type, _iter_nodes
 from .estimates import estimate_amazon_sales
@@ -449,12 +451,14 @@ def _extract_rank_levels(text: str, html: str = "") -> dict:
 class ScrapeAmazonProvider(SalesProvider):
     name = "amazon_scrape"
 
-    def __init__(self, max_pages: int = 2) -> None:
-        self.max_pages = max(1, max_pages)
+    def __init__(self, max_pages: int | None = None) -> None:
+        self.max_pages = max(1, max_pages) if max_pages is not None else None
 
     # ------------------------------------------------------------------ expand
     def expand(self, conn: sqlite3.Connection, link: dict) -> list[ListingRef]:
-        url = link.get("url") or ""
+        if not link.get("url"):
+            return []
+        url = normalize_url(link["url"])
         single = extract_asin(url)
         info = parse_storefront(url)
         domain = info["domain"] or "www.amazon.com"
@@ -469,15 +473,19 @@ class ScrapeAmazonProvider(SalesProvider):
 
         seen: set[str] = set()
         refs: list[ListingRef] = []
-        for page in range(1, self.max_pages + 1):
-            page_url = url if page == 1 else self._with_page(url, page)
+        visited = set()
+        page_url = url
+        while page_url not in visited and (self.max_pages is None or len(visited) < self.max_pages):
+            visited.add(page_url)
             try:
                 fetched = _fetch_amazon_page(page_url)
             except FetchError:
                 break
             html = fetched.get("html") or ""
             images = _grid_images(html)
-            asins = _ASIN_RE.findall(html) + _DP_RE.findall(html)
+            soup = BeautifulSoup(html, "html.parser")
+            results = soup.select('[data-component-type="s-search-result"][data-asin]')
+            asins = [node["data-asin"] for node in results] if results else _ASIN_RE.findall(html) + _DP_RE.findall(html)
             new_on_page = 0
             for asin in asins:
                 asin = asin.upper()
@@ -488,15 +496,16 @@ class ScrapeAmazonProvider(SalesProvider):
                 refs.append(ListingRef(url=f"https://{domain}/dp/{asin}", asin=asin, marketplace=marketplace, image_url=images.get(asin, "")))
             if new_on_page == 0:
                 break
+            following = soup.select_one("a.s-pagination-next[href], li.a-last:not(.a-disabled) a[href]")
+            if not following:
+                break
+            page_url = urljoin(page_url, following["href"])
+            if host_key(page_url) != host_key(url):
+                break
         # Fall back to the storefront itself as a single ref if nothing parsed.
         if not refs and single:
             refs.append(ListingRef(url=f"https://{domain}/dp/{single}", asin=single, marketplace=marketplace))
         return refs
-
-    @staticmethod
-    def _with_page(url: str, page: int) -> str:
-        sep = "&" if "?" in url else "?"
-        return f"{url}{sep}page={page}"
 
     # ------------------------------------------------------------------- fetch
     def fetch(self, conn: sqlite3.Connection, listing: dict) -> ListingSnapshot:

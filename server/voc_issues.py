@@ -143,6 +143,8 @@ def analyze_issue(record: dict) -> dict:
             "highlights": [highlight] if highlight else [],
             "source_key": record.get("voice_source"), "platform": record.get("platform"),
             "author": record.get("author"), "occurred_at": record.get("occurred_at"),
+            **({"date_basis": "first_observed"} if (record.get("raw") or {}).get("date_basis") == "first_observed" else {}),
+            **({"text_scope": "excerpt"} if (record.get("raw") or {}).get("text_scope") == "excerpt" else {}),
             "rating": (record.get("metrics") or {}).get("rating"),
             **_feedback_link(record),
         },

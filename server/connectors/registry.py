@@ -8,6 +8,7 @@ from ..config import CREDENTIALS
 from .base import ConnectorSpec
 from . import collectors
 from . import social
+from .sales.reviews import collect_amazon_reviews, collect_dtc_reviews
 from .creators import runner as creator_runner
 
 REGISTRY: list[ConnectorSpec] = [
@@ -47,6 +48,18 @@ REGISTRY: list[ConnectorSpec] = [
         tier=1, vendor="Platform API / Public Feed", sync_mode="scheduled", cadence="daily",
         notes="按品牌配置的社媒账号链接采集公开内容。YouTube 使用 Atom feed/网页指标；Instagram 使用公开网页接口；TikTok 使用公开页面提取；X 核对公开索引原帖，Facebook 优先读取公开主页并可查询公开索引，LinkedIn 读取公司公开主页。三者均可选用获授权的官方 API。",
         collect=social.collect_social_accounts,
+    ),
+    ConnectorSpec(
+        id="amazon_reviews", name="Amazon 商品评论", category="voc", dimension="voc",
+        tier=1, vendor="Amazon / SellerSprite", cadence="daily",
+        notes="按启用的 Listing 和站点采集评论原文。优先使用已配置的卖家精灵评论接口，无密钥时读取公开页面。",
+        collect=collect_amazon_reviews,
+    ),
+    ConnectorSpec(
+        id="dtc_reviews", name="独立站商品评论", category="voc", dimension="voc",
+        tier=1, vendor="Web / Judge.me", cadence="daily",
+        notes="按启用的独立站采集商品评论，支持 Judge.me 分页和页面中的结构化评论。",
+        collect=collect_dtc_reviews,
     ),
     ConnectorSpec(
         id="app_store_reviews", name="App Store 评分与评论", category="voc", dimension="voc",
