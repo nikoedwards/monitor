@@ -390,13 +390,17 @@ def start_scheduler() -> None:
         return
     _started = True
     def delayed_target(target, name):
-        if SCHEDULER_STARTUP_DELAY_SECONDS > 0:
+        delay = SCHEDULER_STARTUP_DELAY_SECONDS
+        # Frequent releases must still let the small, resumable Reddit queue advance.
+        if target is _reddit_review_loop:
+            delay = min(delay, 5)
+        if delay > 0:
             logger.warning(
                 "Scheduler %s held for %ss after startup",
                 name,
-                SCHEDULER_STARTUP_DELAY_SECONDS,
+                delay,
             )
-            time.sleep(SCHEDULER_STARTUP_DELAY_SECONDS)
+            time.sleep(delay)
         target()
 
     from .creator_brand_review import review_loop

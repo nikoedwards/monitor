@@ -64,7 +64,8 @@ def review_batch(conn, *, limit: int = 8) -> int:
         rows.close()
         if not pending:
             continue
-        posts = [post for _, post, _ in pending]
+        references = ai.prompt_references([post for _, post, _ in pending], "R")
+        posts = [{**post, "id": ref} for ref, post in references.items()]
         try:
             response = ai.call_llm(cfg, SYSTEM, json.dumps({"brand": context, "posts": posts}, ensure_ascii=False))
             parsed = ai._extract_json(response)
@@ -73,8 +74,8 @@ def review_batch(conn, *, limit: int = 8) -> int:
             logger.warning("COMU Reddit review batch could not be completed")
             results = None
         results = results if isinstance(results, list) else []
-        for row, post, fingerprint in pending:
-            matches = [r for r in results if isinstance(r, dict) and r.get("id") == post["id"]]
+        for (row, post, fingerprint), ref in zip(pending, references, strict=True):
+            matches = [r for r in results if isinstance(r, dict) and r.get("id") == ref]
             result = matches[0] if len(matches) == 1 else {}
             status = result.get("status")
             quote, reason = result.get("quote"), result.get("reason")
@@ -85,7 +86,8 @@ def review_batch(conn, *, limit: int = 8) -> int:
                     and (grounded or status == "uncertain")):
                 review.update(status=status, reason=reason[:500], quote=quote[:500] if grounded else "")
             else:
-                review.update(status="pending", retry_at=(now + timedelta(minutes=30)).isoformat())
+                delay = 2 if len(posts) > 1 else 15
+                review.update(status="pending", retry_at=(now + timedelta(minutes=delay)).isoformat())
             changed = conn.execute(
                 "UPDATE records SET raw_json=json_set(raw_json,'$.comu_review',json(?)) "
                 "WHERE id=? AND raw_json IS ? AND title IS ? AND body IS ?",
