@@ -10,7 +10,7 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 from server import ai
-from server.compare_summary import build_compare_packet, build_compare_prompt, compare_summary, validate_compare_result
+from server.compare_summary import build_compare_packet, build_compare_prompt, compare_cache_prefix, compare_summary, validate_compare_result
 from server.db import SCHEMA
 from server.domains.insights import compare_strategy_summary
 
@@ -39,7 +39,9 @@ class CompareSummaryTests(unittest.TestCase):
         return build_compare_packet(self.conn, brands, "2026-10-01", "2026-10-30")
 
     def finding(self, *ids, **extra):
-        return {"title": "共同关注产品体验", "observation": "两品牌本期反馈", "implication": "可能转向体验竞争", "next_signal": "观察产品更新", "confidence": "medium", "evidence_ids": list(ids), **extra}
+        return {"title": "共同关注产品体验", "observation": "两品牌本期反馈", "implication": "用户反馈可能影响产品优先级",
+                "alternative": "反馈可能集中于特定应用版本", "next_signal": "核对下个版本发布说明和同地区反馈",
+                "signal_type": "signal", "confidence": "medium", "evidence_ids": list(ids), **extra}
 
     def result(self):
         return {"summary": "本期监测品牌出现体验竞争信号。", "industry_changes": [self.finding("a:record:a-now", "b:record:b-now")], "brand_moves": [self.finding("a:record:a-now", brand_id="a")], "opportunities": [], "risks": [], "caveats": []}
@@ -60,6 +62,59 @@ class CompareSummaryTests(unittest.TestCase):
         job = next(ref for ref in self.packet()["evidence"] if ref["kind"] == "hiring")
         self.assertEqual("active_in_window", job["period"])
         self.assertEqual("2026-08-01", job["at"])
+
+    def test_history_is_bounded_and_reserved_in_model_sample(self):
+        for at in ("2026-08-02", "2026-08-31"):
+            self.record(at, "a", at, "历史定价证据")
+        for index in range(60):
+            self.record(f"busy-{index}", "a", "2026-10-28", "本期采集")
+        packet = self.packet()
+        self.assertEqual("2026-08-02", packet["range"]["earlier_start"])
+        self.assertEqual("2026-08-31", packet["range"]["earlier_end"])
+        for budget in (9_000, 22_000):
+            _, selected = build_compare_prompt(packet, evidence_budget=budget)
+            periods = {ref["period"] for ref in selected if ref["brand_id"] == "a"}
+            self.assertEqual({"earlier", "previous", "current"}, periods)
+            self.assertFalse({"a:record:ancient", "a:record:future"} & {ref["id"] for ref in selected})
+
+    def test_trend_requires_matched_history_for_each_brand(self):
+        self.record("b-early", "b", "2026-08-12", "Beta previous positioning")
+        packet = self.packet()
+        trend = self.finding("a:record:a-now", "b:record:b-now", "a:record:a-old",
+                             signal_type="shift", history="从前期定位到本期产品反馈")
+        self.assertFalse(validate_compare_result({"industry_changes": [trend]}, packet)["industry_changes"])
+        trend["evidence_ids"].append("b:record:b-early")
+        card = validate_compare_result({"industry_changes": [trend]}, packet)["industry_changes"][0]
+        self.assertEqual(trend["history"], card["history"])
+        self.assertEqual("shift", card["signal_type"])
+        trend["evidence_ids"].remove("b:record:b-now")
+        self.assertFalse(validate_compare_result({"industry_changes": [trend]}, packet)["industry_changes"])
+
+    def test_historical_sample_prefers_the_same_monitored_page(self):
+        for rid, at, url in (("today", "2026-10-20", "https://example.com/teams"),
+                             ("other", "2026-08-28", "https://example.com/store"),
+                             ("matched", "2026-08-16", "https://example.com/teams")):
+            self.conn.execute("INSERT INTO web_snapshots (id, monitor_id, brand_id, snapshot_date, url, title, created_at) "
+                              "VALUES (?, ?, 'a', ?, ?, 'Page', ?)", (rid, rid, at, url, at))
+        historical_pages = [ref["id"] for ref in self.packet()["evidence"]
+                            if ref["kind"] == "web" and ref["period"] == "earlier"]
+        self.assertEqual(["a:web:matched", "a:web:other"], historical_pages)
+
+    @patch("server.compare_summary.ai.call_llm")
+    def test_earlier_only_brand_cannot_create_a_current_finding(self, llm):
+        result = compare_summary(self.conn, "2027-01-01", "2027-01-31")
+        self.assertGreater(result["evidence_count"], 0)
+        self.assertEqual("empty", result["mode"])
+        llm.assert_not_called()
+
+    def test_single_period_and_incomplete_explanations(self):
+        signal = self.finding("a:record:a-now", history="未经引用的历史解读", brand_id="a")
+        packet = self.packet()
+        card = validate_compare_result({"brand_moves": [signal]}, packet)["brand_moves"][0]
+        self.assertNotIn("history", card)
+        for key in ("observation", "implication", "alternative", "next_signal"):
+            result = validate_compare_result({"brand_moves": [{**signal, key: " "}]}, packet)
+            self.assertFalse(result["brand_moves"])
 
     def test_cross_brand_findings_resolve_real_sources(self):
         result = self.result()
@@ -154,7 +209,7 @@ class CompareSummaryTests(unittest.TestCase):
                 conn.row_factory = sqlite3.Row
                 try:
                     conn.executescript(SCHEMA)
-                    saved_key = "compare-strategy-v1:2026-10-01:2026-10-30:old-fingerprint"
+                    saved_key = compare_cache_prefix("2026-10-01", "2026-10-30") + "old-fingerprint"
                     ai.put_cached_summary(conn, saved_key, {"mode": "ai", "summary": "上一次总结"})
                     self.assertEqual("上一次总结", compare_strategy_summary(**params, conn=conn)["summary"])
                     for _ in range(2):

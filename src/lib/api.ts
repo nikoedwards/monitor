@@ -1023,13 +1023,16 @@ interface CompareEvidence {
   at: string;
   url: string;
   platform?: string;
-  period: "current" | "previous" | "active_in_window";
+  period: "current" | "previous" | "earlier" | "active_in_window";
 }
 
 export interface CompareFinding {
   title: string;
+  signal_type: "signal" | "continuation" | "shift";
+  history?: string;
   observation: string;
   implication: string;
+  alternative: string;
   next_signal: string;
   confidence: "low" | "medium" | "high";
   evidence: CompareEvidence[];
@@ -1040,7 +1043,7 @@ export interface StrategySummary {
   mode: "ai" | "empty";
   cached: boolean;
   summary: string;
-  range: { start: string; end: string; previous_start: string; previous_end: string };
+  range: { start: string; end: string; previous_start: string; previous_end: string; earlier_start: string; earlier_end: string };
   generated_at: string;
   evidence_count: number;
   brands: Array<{
