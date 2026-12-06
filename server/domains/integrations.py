@@ -14,10 +14,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from .common import get_conn, query_records
+from ..relevance import comu_search_candidate
 
 router = APIRouter(prefix="/api/integrations", tags=["integrations"])
 
 TABLES = {
+    "reddit_relevance_reviews": "",
     "records": "",
     "brands": "SELECT id, name, slug, is_competitor, is_primary, official_website, category, description, created_at, updated_at FROM brands ORDER BY name",
     "products": "SELECT id, brand_id, name, sku, category, notes, created_at, updated_at FROM products ORDER BY name",
@@ -146,6 +148,34 @@ def query_dataset(
     if dataset not in TABLES:
         raise HTTPException(status_code=400, detail=f"Unsupported dataset. Choose one of: {', '.join(sorted(TABLES))}")
     requested = max(1, min(int(limit), 200))
+    if dataset == "reddit_relevance_reviews":
+        clauses = ["r.source_id = 'reddit_search'", "lower(trim(b.name)) = 'comu'"]
+        params = []
+        for condition, value in (("r.brand_id = ?", brand_id), ("substr(r.occurred_at,1,10) >= ?", start_date),
+                                 ("substr(r.occurred_at,1,10) <= ?", end_date)):
+            if value:
+                clauses.append(condition)
+                params.append(value)
+        if q:
+            clauses.append("(r.title LIKE ? OR r.body LIKE ?)")
+            params.extend([f"%{q}%"] * 2)
+        reviews = conn.execute("SELECT r.id, r.brand_id, r.title, r.url, r.occurred_at, r.raw_json, b.name "
+                               "FROM records r JOIN brands b ON b.id=r.brand_id WHERE " + " AND ".join(clauses) +
+                               " ORDER BY r.occurred_at DESC", params)
+        counts = dict.fromkeys(("pending", "confirmed", "uncertain", "rejected"), 0)
+        items = []
+        for row in reviews:
+            raw = _json(row["raw_json"])
+            if not comu_search_candidate(row["name"], raw):
+                continue
+            review = raw.get("comu_review") or {}
+            status = review.get("status", "pending")
+            counts[status] += 1
+            if len(items) < requested:
+                item = {key: row[key] for key in ("id", "brand_id", "title", "url", "occurred_at")}
+                items.append({**item, "status": status, "reason": review.get("reason"), "quote": review.get("quote"),
+                              "reviewed_at": review.get("reviewed_at"), "retry_at": review.get("retry_at")})
+        return {"dataset": dataset, "counts": counts, "rows": items, "limit": requested, "available": True}
     if dataset == "records":
         filters = {"brand_id": brand_id, "q": q, "start_date": start_date, "end_date": end_date}
         return {"dataset": dataset, "rows": query_records(conn, filters, limit=requested), "limit": requested}

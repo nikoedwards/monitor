@@ -279,12 +279,13 @@ def _reddit_review_loop() -> None:
     from .reddit_review import review_batch
 
     while True:
+        completed = 0
         try:
             with db() as conn:
-                review_batch(conn)
+                completed = review_batch(conn)
         except Exception:
             logger.exception("Reddit brand relevance review failed")
-        time.sleep(60)
+        time.sleep(5 if completed >= 8 else 60)
 
 
 def _prepare_dashboard_summaries(conn) -> None:

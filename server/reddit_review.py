@@ -19,10 +19,11 @@ confirmed 表示可以从语境辨认出品牌或产品。rejected 只用于能�
 标题或正文中支持判断的片段。仅输出 {"reviews":[{"id":"...","status":"confirmed|uncertain|rejected","reason":"...","quote":"..."}]}。"""
 
 
-def review_batch(conn, *, limit: int = 8):
+def review_batch(conn, *, limit: int = 8) -> int:
     cfg = ai.get_config(conn)
     if not cfg.get("llm_api_key"):
-        return
+        return 0
+    completed = 0
     now = datetime.now(timezone.utc)
     brands = conn.execute("SELECT * FROM brands WHERE lower(trim(name)) = 'comu'").fetchall()
     for brand in brands:
@@ -85,7 +86,10 @@ def review_batch(conn, *, limit: int = 8):
                 review.update(status=status, reason=reason[:500], quote=quote[:500] if grounded else "")
             else:
                 review.update(status="pending", retry_at=(now + timedelta(minutes=30)).isoformat())
-            conn.execute(
+            changed = conn.execute(
                 "UPDATE records SET raw_json=json_set(raw_json,'$.comu_review',json(?)) "
                 "WHERE id=? AND raw_json IS ? AND title IS ? AND body IS ?",
                 (json.dumps(review, ensure_ascii=False), row["id"], row["raw_json"], row["title"], row["body"]))
+            if review["status"] != "pending":
+                completed += changed.rowcount
+    return completed

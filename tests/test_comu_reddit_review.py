@@ -8,6 +8,7 @@ from server.connectors.collectors import _reddit_listing_payloads
 from server.db import SCHEMA
 from server.domains.common import query_records
 from server.domains.content import marketing_summary
+from server.domains.integrations import query_dataset
 from server.records import insert_record, insert_record_if_new
 from server.reddit_review import review_batch
 from server.relevance import marketing_payload_relevance
@@ -56,6 +57,9 @@ class ComuReviewTests(unittest.TestCase):
         self.assertEqual(set(self.view()), {"product", "hub"})
         summary = marketing_summary(brand_id="b", channel="community", conn=self.conn)
         self.assertEqual(summary["posts"], 2)
+        audit = query_dataset(dataset="reddit_relevance_reviews", brand_id="b", conn=self.conn, limit=1)
+        self.assertEqual(audit["counts"], {"confirmed": 1, "uncertain": 1, "rejected": 1, "pending": 0})
+        self.assertEqual(len(audit["rows"]), 1)
         queue = self.view(True)
         self.assertEqual({k: v["raw"]["comu_review"]["status"] for k, v in queue.items()},
                          {"slang": "rejected", "short": "uncertain"})
