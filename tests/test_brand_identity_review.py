@@ -38,6 +38,8 @@ class BrandReviewTests(unittest.TestCase):
                 self.assertIsNone(google_news_match_evidence(brand, brand, text))
         self.assertFalse(advertiser_relevant("bee", "Bee Cool Air Conditioning", "", {}))
         self.assertFalse(advertiser_relevant("omi", "OMI MedTech", "", {}))
+        self.assertFalse(advertiser_relevant("omi", "Omi", "", {"advertiser_id": "AR42"}))
+        self.assertTrue(advertiser_relevant("omi", "Omi", "", {"advertiser_id": "AR42", "verified_advertiser":True}))
         self.assertTrue(advertiser_relevant("plaud", "Plaud LLC", "", {}))
         self.assertTrue(advertiser_relevant("bee", "Amazon", "", {}, ["https://www.bee.computer/"]))
 

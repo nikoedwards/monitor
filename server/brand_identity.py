@@ -66,6 +66,10 @@ def advertiser_relevant(key, name, body, raw, urls=()):
             return True
     if identity_level(key, f"{name} {body}") in {"explicit", "contextual"}:
         return True
+    if key in {"bee", "friend", "omi", "comu", "pocket ai"} and raw.get("advertiser_id"):
+        # A Google image placeholder carries no copy, and a name such as Omi
+        # also belongs to other advertisers. Require independently grounded ID.
+        return raw.get("verified_advertiser") is True
     legal_name = re.sub(r"(?:[ ,.]+(?:llc|inc|ltd|limited|corp|gmbh)\.?)+$", "", (name or "").strip().casefold())
     return legal_name == key or (key == "omi" and legal_name == "based hardware")
 

@@ -38,17 +38,39 @@ def reconcile_marketing_sources(conn):
 
 def review_legacy_ads(conn):
     from .brand_identity import advertiser_relevant, profile
-    key = "migration.advertiser_identity_20261206"
+    from .connectors.collectors import configured_google_advertisers
+    key = "migration.advertiser_identity_20261206_v2"
     if conn.execute("SELECT 1 FROM settings WHERE key=?", (key,)).fetchone():
         return
-    for row in conn.execute("SELECT a.id,b.name,a.page_name,a.creative_body,a.raw_json,a.link_urls_json "
-                            "FROM ad_entities a JOIN brands b ON b.id=a.brand_id"):
-        try:
-            raw = json.loads(row["raw_json"] or "{}")
-            urls = json.loads(row["link_urls_json"] or "[]")
-        except (TypeError, ValueError):
-            raw, urls = {}, []
-        if not advertiser_relevant(profile(dict(row)), row["page_name"], row["creative_body"],
-                                   raw if isinstance(raw, dict) else {}, urls if isinstance(urls,list) else []):
-            conn.execute("INSERT OR IGNORE INTO hidden_marketing_ads VALUES (?)", (row["id"],))
+    for brand in conn.execute("SELECT id,name FROM brands"):
+        brand_id = brand["id"]
+        brand_key = profile(dict(brand))
+        verified = set(configured_google_advertisers(conn, brand_id))
+        ads = []
+        for row in conn.execute("SELECT id,source_id,ad_external_id,page_name,creative_body,raw_json,link_urls_json "
+                                "FROM ad_entities WHERE brand_id=?", (brand_id,)):
+            try:
+                raw = json.loads(row["raw_json"] or "{}")
+                urls = json.loads(row["link_urls_json"] or "[]")
+            except (TypeError, ValueError):
+                raw, urls = {}, []
+            raw = raw if isinstance(raw, dict) else {}
+            advertiser = raw.get("advertiser_id") if row["source_id"] == "google_ads" else None
+            relevant = advertiser_relevant(brand_key, row["page_name"], row["creative_body"],
+                                           raw, urls if isinstance(urls, list) else [])
+            ads.append((row["id"], row["ad_external_id"], advertiser, relevant))
+            if advertiser and relevant:
+                verified.add(advertiser)
+        for entity_id, external_id, advertiser, relevant in ads:
+            if advertiser and advertiser in verified and not relevant:
+                conn.execute("UPDATE ad_entities SET raw_json=json_set(raw_json,'$.verified_advertiser',json('true')) WHERE id=?",
+                             (entity_id,))
+                conn.execute("UPDATE records SET raw_json=json_set(raw_json,'$.verified_advertiser',json('true')) "
+                             "WHERE brand_id=? AND source_id='google_ads' AND external_id=? AND json_valid(raw_json)",
+                             (brand_id, external_id))
+                relevant = True
+            if relevant:
+                conn.execute("DELETE FROM hidden_marketing_ads WHERE entity_id=?", (entity_id,))
+            else:
+                conn.execute("INSERT OR IGNORE INTO hidden_marketing_ads VALUES (?)", (entity_id,))
     conn.execute("INSERT INTO settings(key,value,updated_at) VALUES (?,'done',?)", (key, utc_now()))

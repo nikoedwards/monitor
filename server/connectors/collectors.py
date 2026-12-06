@@ -1680,13 +1680,12 @@ def _collect_google_public_ads(brand: dict) -> list[dict]:
     return payloads
 
 
-def collect_google_ads(conn: sqlite3.Connection, brand: dict) -> list[dict]:
-    """Collect public Google Ads Transparency creatives without credentials."""
+def configured_google_advertisers(conn, brand_id):
     advertiser_ids: list[str] = []
     try:
         rows = conn.execute(
             "SELECT url, config_json FROM links WHERE brand_id = ? AND channel = 'ads' AND platform = 'google_ads'",
-            (brand.get("id"),),
+            (brand_id,),
         ).fetchall()
         for row in rows:
             for value in (row["url"] or "", row["config_json"] or ""):
@@ -1697,9 +1696,25 @@ def collect_google_ads(conn: sqlite3.Connection, brand: dict) -> list[dict]:
                         advertiser_ids.append(match)
     except sqlite3.Error:
         pass
+    return advertiser_ids
+
+
+def collect_google_ads(conn: sqlite3.Connection, brand: dict) -> list[dict]:
+    advertiser_ids = configured_google_advertisers(conn, brand.get("id"))
     payloads, report = _collect_google_public_ads_with_report(
         {**brand, "_google_advertiser_ids": advertiser_ids}
     )
+    from ..brand_identity import advertiser_relevant, profile
+    key = profile(brand)
+    verified = set(advertiser_ids)
+    for item in payloads:
+        raw = item.get("raw") or {}
+        if advertiser_relevant(key, item.get("author"), item.get("body"), raw):
+            verified.add(raw.get("advertiser_id"))
+    for item in payloads:
+        raw = item.get("raw") or {}
+        if raw.get("advertiser_id") and raw["advertiser_id"] in verified:
+            raw["verified_advertiser"] = True
     if report.get("cleanup_eligible"):
         cleanup_google_ad_mismatches(conn, brand, report["matched_advertiser_ids"])
     return payloads
