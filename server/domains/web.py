@@ -741,17 +741,21 @@ def _period_stats(snapshots: list[dict], start: str, end: str) -> dict:
     }
 
 
-def _summary_payload(conn: sqlite3.Connection, brand_id: str | None, monitor_id: str | None, start: str, end: str,
-                     *, snapshots: list[dict] | None = None) -> dict:
+def snapshot_period_stats(conn: sqlite3.Connection, brand_id: str | None, monitor_id: str | None,
+                          start: str, end: str, *, snapshots: list[dict] | None = None) -> dict:
     if snapshots is None:
         snapshots = _query_snapshots(conn, start, end, brand_id, monitor_id)
-    current = _period_stats(snapshots, start, end)
+    return _period_stats(snapshots, start, end)
+
+
+def _summary_payload(conn: sqlite3.Connection, brand_id: str | None, monitor_id: str | None, start: str, end: str,
+                     *, snapshots: list[dict] | None = None) -> dict:
+    current = snapshot_period_stats(conn, brand_id, monitor_id, start, end, snapshots=snapshots)
     start_day, end_day = date.fromisoformat(start), date.fromisoformat(end)
     period_days = (end_day - start_day).days + 1
     previous_end = start_day - timedelta(days=1)
     previous_start = previous_end - timedelta(days=period_days - 1)
-    previous_snapshots = _query_snapshots(conn, previous_start.isoformat(), previous_end.isoformat(), brand_id, monitor_id)
-    previous = _period_stats(previous_snapshots, previous_start.isoformat(), previous_end.isoformat())
+    previous = snapshot_period_stats(conn, brand_id, monitor_id, previous_start.isoformat(), previous_end.isoformat())
     if current["changed_days"] > previous["changed_days"]:
         trend = "more_active"
     elif current["changed_days"] < previous["changed_days"]:

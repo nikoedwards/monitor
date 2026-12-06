@@ -16,7 +16,9 @@ import {
   Users,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useBrands, useSaveSettings, useSettings, useTheme } from "../lib/hooks";
+import { useQueryClient } from "@tanstack/react-query";
+import { loadRange } from "../lib/timeRange";
+import { compareOptions, hiringSummaryOptions, marketingOverviewOptions, salesSummaryOptions, sourcesOptions, webMonitorsOptions, useBrands, useSaveSettings, useSettings, useTheme } from "../lib/hooks";
 import { BrandIcon } from "./BrandIcon";
 import { Badge, Button, Field, Input, Modal, Textarea } from "./ui";
 
@@ -227,10 +229,12 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 const showVineLogo = Math.random() < 0.5;
 const headerLogo = showVineLogo
   ? "/assets/vine-v.png"
-  : new URL("../assets/shunteng-logo.png", import.meta.url).href;
+  : new URL("../assets/shunteng-logo.webp", import.meta.url).href;
 
 export function Topbar({ brandId }: { brandId?: string }) {
   const { theme, toggle } = useTheme();
+  const client = useQueryClient();
+  const warmCompare = () => { void client.prefetchQuery(compareOptions(loadRange())); };
   const [settingsOpen, setSettingsOpen] = useState(false);
   return (
     <header
@@ -254,6 +258,7 @@ export function Topbar({ brandId }: { brandId?: string }) {
         )}
         <NavLink
           to="/compare"
+          onPointerEnter={warmCompare} onFocus={warmCompare} onPointerDown={warmCompare}
           aria-label="竞品对比"
           className="inline-flex items-center gap-1.5 h-9 px-2 sm:px-3 rounded-md text-[14px] font-medium cursor-pointer"
           style={({ isActive }) => ({ color: isActive ? "var(--ink)" : "var(--body)", background: isActive ? "var(--bg-soft-2)" : "transparent" })}
@@ -273,6 +278,17 @@ export function Topbar({ brandId }: { brandId?: string }) {
 }
 
 export function Sidebar({ brandId }: { brandId: string }) {
+  const client = useQueryClient();
+  function warmSection(section: string) {
+    const range = loadRange();
+    switch (section) {
+      case "sales": return client.prefetchQuery(salesSummaryOptions(brandId, undefined, range));
+      case "hiring": return client.prefetchQuery(hiringSummaryOptions(brandId, "all", range));
+      case "marketing": return client.prefetchQuery(marketingOverviewOptions(brandId, range));
+      case "web": return client.prefetchQuery(webMonitorsOptions(brandId));
+      case "sources": return client.prefetchQuery(sourcesOptions());
+    }
+  }
   const marketPage = useMatch("/brand/:brandId/market-share/*");
   const [params] = useSearchParams();
   const country = marketPage && params.get("country");
@@ -286,6 +302,9 @@ export function Sidebar({ brandId }: { brandId: string }) {
           <NavLink
             key={to}
             to={{ pathname: `/brand/${brandId}/${to}`, search: to === "market-share" && country ? new URLSearchParams({ country }).toString() : "" }}
+            onPointerEnter={() => warmSection(to)}
+            onFocus={() => warmSection(to)}
+            onPointerDown={() => warmSection(to)}
             aria-label={label}
             title={label}
             className="flex items-center justify-center sm:justify-start gap-2.5 sm:px-3 h-9 rounded-md text-[14px] font-medium transition-colors"

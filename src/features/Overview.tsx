@@ -83,13 +83,15 @@ export default function Overview() {
   const { brandId } = useParams();
   const navigate = useNavigate();
   const [range] = useTimeRange();
-  const { data: brands = [] } = useBrands();
+  const { data: brands = [], isLoading: brandsLoading } = useBrands();
   const marketBrandIds = useMemo(() => {
     const stored = savedMarketIds();
     if (brandId && stored.length >= 2 && stored.includes(brandId)) return stored;
     return Array.from(new Set([brandId, ...brands.filter((brand) => brand.is_competitor).map((brand) => brand.id)].filter(Boolean) as string[])).slice(0, 12);
   }, [brandId, brands]);
-  const { data, isLoading, isError, refetch, isFetching } = useOverview(brandId, range, marketBrandIds);
+  // Without a saved comparison, the brand list determines the overview query.
+  const waitingForBrands = brandsLoading && marketBrandIds.length < 2;
+  const { data, isLoading, isError, refetch, isFetching } = useOverview(waitingForBrands ? undefined : brandId, range, marketBrandIds);
 
   if (isError && !data) return <Card><EmptyState title="经营总览加载失败" hint="请检查数据服务后重试。" action={<Button onClick={() => refetch()}>重新加载</Button>} /></Card>;
   if (isLoading || !data) return <Spinner />;

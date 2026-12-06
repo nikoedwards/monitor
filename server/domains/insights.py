@@ -237,9 +237,10 @@ def _market_module(conn: sqlite3.Connection, brand_id: str, start: str, end: str
 
 
 def _web_module(conn: sqlite3.Connection, brand_id: str, start: str, end: str) -> dict:
-    from .web import web_summary
+    from .web import snapshot_period_stats
     try:
-        result = web_summary(brand_id=brand_id, start_date=start, end_date=end, conn=conn)
+        # The overview already collects its comparison window separately.
+        result = snapshot_period_stats(conn, brand_id, None, start, end)
     except (sqlite3.OperationalError, ValueError):
         result = {}
     return {"status": _status(bool(result.get("total_snapshots"))), "changed": int(result.get("changed") or 0), "changed_days": result.get("changed_days") or 0, "average_severity": result.get("average_severity"), "trend": result.get("daily") or [], "last_data_at": result.get("last_snapshot_at")}

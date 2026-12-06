@@ -1,6 +1,6 @@
 import { savedRunCompleted, useAnalysisCompletion, type AnalysisGeneration } from "./analysisCompletion";
 import { useEffect, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ApiError,
   api,
@@ -242,12 +242,16 @@ function useExecutiveSummary(scope: "overview" | "marketing/overview", brandId?:
   };
 }
 
-export function useCompare(range?: TimeRange) {
+export function compareOptions(range?: TimeRange) {
   const rp = rangeParams(range);
-  return useQuery({
+  return queryOptions({
     queryKey: ["compare", rp],
     queryFn: () => api.get<{ brands: any[]; summary_preview?: import("./api").StrategySummary }>(`/api/compare${qs({ ...rp })}`),
   });
+}
+
+export function useCompare(range?: TimeRange) {
+  return useQuery(compareOptions(range));
 }
 
 export function useMarketShare(brandIds: string[], model: MarketShareModelKey, country: string, range?: TimeRange, enabled = true) {
@@ -464,14 +468,18 @@ export function useMarketingSummary(brandId?: string, channel?: string, range?: 
   });
 }
 
-export function useMarketingOverview(brandId?: string, range?: TimeRange) {
+export function marketingOverviewOptions(brandId?: string, range?: TimeRange) {
   const rp = rangeParams(range);
-  return useQuery({
+  return queryOptions({
     queryKey: ["marketing-overview", brandId, rp],
     queryFn: () => api.get<any>(`/api/marketing/overview${qs({ brand_id: brandId, ...rp })}`),
     enabled: !!brandId,
     staleTime: 60_000,
   });
+}
+
+export function useMarketingOverview(brandId?: string, range?: TimeRange) {
+  return useQuery(marketingOverviewOptions(brandId, range));
 }
 
 export function useMarketingOverviewSummary(brandId?: string, range?: TimeRange) {
@@ -693,13 +701,17 @@ export function useCreatorsReport(brandId?: string, productId?: string, range?: 
 }
 
 // ---------------------------------------------------------------- sales
-export function useSalesSummary(brandId?: string, productId?: string, range?: TimeRange) {
+export function salesSummaryOptions(brandId?: string, productId?: string, range?: TimeRange) {
   const rp = rangeParams(range);
-  return useQuery({
+  return queryOptions({
     queryKey: ["sales-summary", brandId, productId, rp],
     queryFn: () => api.get<any>(`/api/sales/summary${qs({ brand_id: brandId, product_id: productId, ...rp })}`),
     enabled: !!brandId,
   });
+}
+
+export function useSalesSummary(brandId?: string, productId?: string, range?: TimeRange) {
+  return useQuery(salesSummaryOptions(brandId, productId, range));
 }
 
 export function useSalesChanges(brandId?: string, productId?: string, channel?: string, range?: TimeRange) {
@@ -797,13 +809,17 @@ export function useListingAutomap() {
 }
 
 // ---------------------------------------------------------------- hiring
-export function useHiringSummary(brandId?: string, platform?: string, range?: TimeRange) {
+export function hiringSummaryOptions(brandId?: string, platform?: string, range?: TimeRange) {
   const rp = rangeParams(range);
-  return useQuery({
+  return queryOptions({
     queryKey: ["hiring-summary", brandId, platform, rp],
     queryFn: () => api.get<import("./api").HiringSummary>(`/api/hiring/summary${qs({ brand_id: brandId, platform: platform === "all" ? undefined : platform, ...rp })}`),
     enabled: !!brandId,
   });
+}
+
+export function useHiringSummary(brandId?: string, platform?: string, range?: TimeRange) {
+  return useQuery(hiringSummaryOptions(brandId, platform, range));
 }
 
 export function useHiringOrgRadar(brandId: string) {
@@ -1079,13 +1095,17 @@ export function useAnalyzeJd(brandId?: string, range?: TimeRange, filters: { pla
 }
 
 // ---------------------------------------------------------------- web
-export function useWebMonitors(brandId?: string) {
-  return useQuery({
+export function webMonitorsOptions(brandId?: string) {
+  return queryOptions({
     queryKey: ["web-monitors", brandId],
     queryFn: () => api.get<{ monitors: WebMonitor[] }>(`/api/web/monitors${qs({ brand_id: brandId })}`).then((d) => d.monitors),
     enabled: !!brandId,
     refetchInterval: 60_000,
   });
+}
+
+export function useWebMonitors(brandId?: string) {
+  return useQuery(webMonitorsOptions(brandId));
 }
 
 export function useWebSnapshots(brandId?: string, monitorId?: string, range?: TimeRange) {
@@ -1228,11 +1248,15 @@ export function useMonitoringRefresh() {
 }
 
 // ---------------------------------------------------------------- sources
-export function useSources() {
-  return useQuery({
+export function sourcesOptions() {
+  return queryOptions({
     queryKey: ["sources"],
     queryFn: () => api.get<{ sources: Source[]; credentials: Record<string, boolean> }>("/api/sources"),
   });
+}
+
+export function useSources() {
+  return useQuery(sourcesOptions());
 }
 
 export function useSourceMutations() {

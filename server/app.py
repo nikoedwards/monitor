@@ -21,6 +21,8 @@ from .access_gate import AccessGate
 from .config import DIST, HOST, PORT, SCHEDULER_ENABLED, SNAPSHOT_DIR, apply_credential_overrides
 from .connectors.registry import sync_to_db
 from .db import db, init_db
+from .dashboard_compression import DashboardCompression
+from .frontend_assets import FrontendAssets
 from .domains import brands, content, creators, hiring, insights, integrations, market_share, sales, settings, sources, web
 from . import media
 from . import remote_mcp
@@ -62,6 +64,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Monitor Intelligence Hub", version="1.0.0", lifespan=lifespan)
+app.add_middleware(DashboardCompression)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -121,7 +124,7 @@ app.mount("/snapshots", StaticFiles(directory=str(SNAPSHOT_DIR)), name="snapshot
 
 _ASSETS = DIST / "assets"
 if _ASSETS.exists():
-    app.mount("/assets", StaticFiles(directory=str(_ASSETS)), name="assets")
+    app.mount("/assets", FrontendAssets(directory=str(_ASSETS)), name="assets")
 
 
 @app.get("/{full_path:path}")
