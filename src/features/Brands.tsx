@@ -323,6 +323,7 @@ function TouchpointSlot({ brandId, section, platform, label, channel, placeholde
       const res: any = await socialCollect.mutateAsync({ sourceId: "social_accounts", brandId, linkId });
       const n = res?.created ?? 0;
       if (n > 0) setFeedback({ kind: "ok", text: `✓ 新增 ${n} 条内容` });
+      else if (res?.account_status === "worker_pending") setFeedback({ kind: "saved", text: res.account_message });
       else if (res?.account_status === "empty") setFeedback({ kind: "ok", text: "✓ 已检查，暂无新帖" });
       else if ((res?.account_status || res?.status) === "ok") setFeedback({ kind: "ok", text: "✓ 已刷新现有内容指标" });
       else setFeedback({ kind: "err", text: res?.account_message || res?.error || "请查看该账号的采集状态" });

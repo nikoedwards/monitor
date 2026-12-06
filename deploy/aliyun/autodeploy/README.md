@@ -1,5 +1,7 @@
 # Monitor continuous deployment
 
+Official Instagram accounts use the normal public HTML collectors on the application host. When a profile needs rendering, the release image queues the account for `.github/workflows/instagram-worker.yml`. That workflow checks for pending accounts hourly or on manual dispatch, launches Chromium on the GitHub runner, and conditionally imports each result via the deployment SSH connection. Paused, changed and already-completed accounts are skipped. The workflow requires the same three Aliyun SSH secrets as deployment.
+
 Every push to `main` runs `.github/workflows/deploy-monitor.yml`. The workflow
 validates the frontend, compiles the backend, and runs the deployment rollback
 tests before it contacts production.

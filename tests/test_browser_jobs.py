@@ -29,6 +29,7 @@ class BrowserJobTests(unittest.TestCase):
             with self.assertRaisesRegex(FetchError, "deferred"):
                 jobs.run_browser_job("meta_ads", {})
             launch.assert_not_called()
+            self.assertNotIn("meta_ads", jobs._COOLDOWN)
         self.assertTrue(jobs.BROWSER_SLOT.acquire(False))
         jobs.BROWSER_SLOT.release()
 
@@ -73,6 +74,7 @@ class BrowserJobTests(unittest.TestCase):
         with patch.object(jobs, "available_memory_mb", return_value=800), patch.object(jobs, "process_group_rss_mb", return_value=0), patch.object(jobs.subprocess, "Popen", return_value=process), patch.object(jobs, "kill_process_tree"):
             with self.assertRaisesRegex(FetchError, "browser unavailable"):
                 jobs.run_browser_job("instagram", {})
+            self.assertNotIn("instagram", jobs._COOLDOWN)
 
     def test_media_is_blocked_but_graphql_is_allowed(self):
         context = MagicMock()

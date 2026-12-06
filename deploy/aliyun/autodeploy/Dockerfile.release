@@ -34,5 +34,7 @@ COPY server ./server
 COPY browser_extensions ./browser_extensions
 COPY dist ./dist
 
+ENV MONITOR_INSTAGRAM_OFFICIAL_WORKER=1
+
 EXPOSE 8790
 CMD ["python", "-m", "server.app"]

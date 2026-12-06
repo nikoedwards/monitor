@@ -565,6 +565,8 @@ def instagram_posts_from_responses(
     limit: int = _MAX_POSTS,
 ) -> list[CreatorPost]:
     """Prefer the profile response and fall back to the public timeline."""
+    if (result or {}).get("unavailable"):
+        raise FetchError("Instagram 当前未公开提供此账号主页。")
     profile_status = _number((result or {}).get("profile_status")) or 0
     user = (((result or {}).get("profile_data") or {}).get("data") or {}).get("user")
     if profile_status == 200 and isinstance(user, dict) and user.get("username"):
@@ -604,7 +606,12 @@ def instagram_posts_from_responses(
     )
 
 
-def collect_instagram_public(account_url: str, handle: str, *, limit: int = _MAX_POSTS) -> list[CreatorPost]:
+class InstagramWorkerPending(FetchError):
+    """Public HTML was insufficient, so a separate worker must render the account."""
+
+
+def collect_instagram_public(account_url: str, handle: str, *, limit: int = _MAX_POSTS,
+                             external_fallback: bool = False) -> list[CreatorPost]:
     """Load one public Instagram profile through the logged-out web client."""
     # The profile HTML remains public even when Instagram rejects the older
     # /api/v1 endpoints. Use its embedded Polaris timeline first so public
@@ -632,6 +639,8 @@ def collect_instagram_public(account_url: str, handle: str, *, limit: int = _MAX
     except FetchError as exc:
         errors.append(str(exc))
 
+    if external_fallback:
+        raise InstagramWorkerPending("已排队，由独立工作机读取公开主页。")
     result = run_browser_job("instagram", {"handle": handle, "limit": limit})
 
     try:
@@ -675,6 +684,10 @@ def _instagram_browser_result(handle: str, limit: int, *, constrained: bool) -> 
                       const parseJson = async (response) => {
                         try { return await response.json(); } catch (_) { return null; }
                       };
+                      const visible = document.body?.innerText || "";
+                      if (visible.includes("Profile isn't available") || visible.includes("Sorry, this page isn't available")) {
+                        return {unavailable: true};
+                      }
                       const profileResponse = await fetch(
                         `/api/v1/users/web_profile_info/?username=${encodeURIComponent(handle)}`,
                         {

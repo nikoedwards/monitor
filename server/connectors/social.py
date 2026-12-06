@@ -8,6 +8,7 @@ collection status.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -20,7 +21,7 @@ from ..util import clean_text, utc_now
 from .creators.base import CreatorPost
 from .base import CollectionBatch
 from ..media_cache import cache_social_cover
-from .public_social import collect_instagram_public, collect_tiktok_public
+from .public_social import InstagramWorkerPending, collect_instagram_public, collect_tiktok_public
 from .social_api import AccountAPIError, collect_api_account
 
 SOURCE_ID = "social_accounts"
@@ -43,7 +44,7 @@ def social_account_status(conn: sqlite3.Connection, brand_id: str | None = None)
         f"AND url IS NOT NULL AND url != '' {scope}",
         (brand_id,) if brand_id else (),
     ).fetchall()]
-    unavailable = [row for row in accounts if row["last_status"] in RETRY_STATUSES | {"unsupported"}]
+    unavailable = [row for row in accounts if row["last_status"] in RETRY_STATUSES | {"unsupported", "worker_pending"}]
     successful = any(row["last_status"] in {"ok", "empty"} for row in accounts)
     status = "ok"
     if unavailable and successful:
@@ -84,6 +85,10 @@ def _touch_link(conn: sqlite3.Connection, link_id: str, status: str, error: str 
 def _error_status(exc: Exception) -> tuple[str, str]:
     message = str(exc) or exc.__class__.__name__
     lowered = message.lower()
+    if isinstance(exc, InstagramWorkerPending):
+        return "worker_pending", message
+    if "未公开提供此账号主页" in message:
+        return "blocked", message
     if any(token in lowered for token in ("401", "unauthorized", "credential", "token", "api key")):
         return "needs_credential", message
     if any(token in lowered for token in ("403", "429", "forbidden", "blocked", "rate limit", "private", "私密")):
@@ -651,6 +656,8 @@ def _public_social_posts(platform: str, account_url: str) -> list[CreatorPost]:
     if not handle:
         raise ValueError("无法从社媒链接解析账号 handle。")
     if platform == "instagram":
+        if os.environ.get("MONITOR_INSTAGRAM_OFFICIAL_WORKER") == "1":
+            return collect_instagram_public(account_url, handle, external_fallback=True)
         return collect_instagram_public(account_url, handle)
     if platform == "tiktok":
         return collect_tiktok_public(account_url, handle)

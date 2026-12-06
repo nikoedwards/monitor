@@ -10,6 +10,7 @@ from server.domains.brands import create_link, update_link
 from server.domains.content import list_records, marketing_summary
 from server.domains.insights import _summary_records
 from server.instagram_accounts import account_links, profile_handle, seed_plaud_accounts
+from server.instagram_worker import manifest, apply_result
 from server.records import insert_record
 from server.schemas import LinkIn, LinkUpdate
 
@@ -39,6 +40,34 @@ class InstagramAccountsTest(unittest.TestCase):
             create_link(LinkIn(brand_id="b", dimension="marketing", channel="social", platform="instagram",
                                url="https://www.instagram.com/PLAUD_SG/?ref=a"), self.conn)
         self.assertEqual(error.exception.status_code, 409)
+
+    def test_host_defers_browser_and_worker_applies_only_a_current_active_link(self):
+        link_id = self.links["plaud_hk"]
+        with patch.dict("os.environ", {"MONITOR_INSTAGRAM_OFFICIAL_WORKER": "1"}), \
+             patch("server.connectors.public_social.fetch_text", return_value="<html></html>"), \
+             patch("server.connectors.public_social.run_browser_job") as launch:
+            collect_social_accounts(self.conn, {"id": "b", "_force_collect": True, "_social_link_id": link_id})
+            launch.assert_not_called()
+        account, = manifest(self.conn)
+        self.assertEqual((account["id"], account["last_status"]), (link_id, "worker_pending"))
+        result = {"account": account, "posts": [{
+            "platform": "instagram", "author_handle": "plaud_hk", "external_id": "1",
+            "url": "https://www.instagram.com/p/one/", "body": "Public post",
+        }]}
+        self.conn.execute("UPDATE links SET status='paused' WHERE id=?", (link_id,))
+        self.assertEqual(apply_result(self.conn, result)["status"], "superseded")
+        self.conn.execute("UPDATE links SET status='active' WHERE id=?", (link_id,))
+        self.assertEqual(apply_result(self.conn, result), {"status": "ok", "created": 1})
+        self.assertEqual(apply_result(self.conn, result)["status"], "superseded")
+        self.assertEqual(self.conn.execute("SELECT link_id FROM records").fetchone()[0], link_id)
+        self.assertEqual(manifest(self.conn), [])
+
+    def test_worker_recovers_previous_memory_errors_and_records_platform_failures(self):
+        self.conn.execute("UPDATE links SET last_status='error', last_error=? WHERE id=?",
+                          ("Browser collector deferred: available memory 381 MiB < 384 MiB", self.links["plaud_fr"]))
+        account, = manifest(self.conn)
+        self.assertEqual(apply_result(self.conn, {"account": account, "error": "Instagram 当前未公开提供此账号主页。"}),
+                         {"status": "blocked", "created": 0})
 
     def test_manual_collect_fetches_only_the_selected_link(self):
         with patch("server.connectors.social._public_social_posts", return_value=[]) as fetch:

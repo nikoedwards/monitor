@@ -91,6 +91,7 @@ def run_browser_job(kind: str, payload: dict) -> dict:
     process = None
     peak = 0
     cooling_down = _COOLDOWN.get(kind, 0) > started
+    resource_failure = False
     try:
         if cooling_down:
             raise FetchError('Browser collector cooling down after a resource failure; retry later')
@@ -123,6 +124,7 @@ def run_browser_job(kind: str, payload: dict) -> dict:
                 elif peak > budget:
                     reason = f'Browser collector stopped: process group RSS {peak} MiB > {budget} MiB'
             if reason:
+                resource_failure = True
                 raise FetchError(reason)
             try:
                 stdout, stderr = process.communicate(request.encode() if first else None,
@@ -131,6 +133,7 @@ def run_browser_job(kind: str, payload: dict) -> dict:
             except subprocess.TimeoutExpired:
                 first = False
         if process.returncode:
+            resource_failure = process.returncode < 0
             raise FetchError(f'Browser collector worker exited with code {process.returncode}')
         try:
             result = json.loads(stdout)
@@ -142,7 +145,7 @@ def run_browser_job(kind: str, payload: dict) -> dict:
             raise FetchError(str(result['error'])[:400])
         return result
     except FetchError:
-        if not cooling_down:
+        if resource_failure:
             _COOLDOWN[kind] = time.monotonic() + _setting('MONITOR_COLLECTOR_COOLDOWN_SECONDS', 1800)
         raise
     finally:

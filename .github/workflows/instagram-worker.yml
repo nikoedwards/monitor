@@ -1,0 +1,47 @@
+name: Collect queued Instagram accounts
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '19 * * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: monitor-instagram-worker
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    if: github.ref == 'refs/heads/main' && github.repository == 'nikoedwards/monitor'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read pending accounts
+        id: queue
+        env: &ssh
+          SSH_HOST: ${{ secrets.ALIYUN_MONITOR_HOST }}
+          SSH_KEY: ${{ secrets.ALIYUN_MONITOR_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.ALIYUN_MONITOR_KNOWN_HOSTS }}
+        run: |
+          bash deploy/aliyun/instagram-worker-ssh.sh manifest > "$RUNNER_TEMP/accounts.json"
+          echo "count=$(jq -er length "$RUNNER_TEMP/accounts.json")" >> "$GITHUB_OUTPUT"
+      - name: Install worker browser
+        if: steps.queue.outputs.count != '0'
+        run: |
+          python -m pip install 'playwright>=1.50,<2'
+          python -m playwright install --with-deps --only-shell chromium
+      - name: Collect public posts outside production
+        if: steps.queue.outputs.count != '0'
+        env:
+          MONITOR_COLLECTOR_MAX_RSS_MB: '1400'
+        run: |
+          python -m server.instagram_worker capture < "$RUNNER_TEMP/accounts.json" > "$RUNNER_TEMP/posts.json"
+      - name: Apply results to current accounts
+        if: steps.queue.outputs.count != '0'
+        env: *ssh
+        run: bash deploy/aliyun/instagram-worker-ssh.sh apply < "$RUNNER_TEMP/posts.json"

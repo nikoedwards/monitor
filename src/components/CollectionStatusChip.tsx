@@ -4,6 +4,7 @@ import { fmtDateTime } from "../lib/format";
 type StatusMeta = { label: string; tone: string; reason: string; fix: string };
 
 const STATUS_MAP: Record<string, StatusMeta> = {
+  worker_pending: { label: "等待独立采集", tone: "var(--mute)", reason: "公开主页需要浏览器读取。", fix: "独立工作机每小时处理排队账号。" },
   ok: { label: "已采集", tone: "var(--accent)", reason: "数据已正常入库。", fix: "" },
   empty: {
     label: "未取到内容",
