@@ -392,7 +392,7 @@ def start_scheduler() -> None:
     def delayed_target(target, name):
         delay = SCHEDULER_STARTUP_DELAY_SECONDS
         # Frequent releases must still let the small, resumable Reddit queue advance.
-        if target is _reddit_review_loop:
+        if target in (_reddit_review_loop, review_loop):
             delay = min(delay, 5)
         if delay > 0:
             logger.warning(

@@ -55,6 +55,12 @@ class BrandReviewTests(unittest.TestCase):
                 "server.creator_brand_review.ai.call_llm", return_value=json.dumps({"results":verdicts})) as llm:
             self.assertEqual(3, review_batch(self.conn))
             self.assertTrue(all("Comu Note Pro" not in item["text"] for item in json.loads(llm.call_args.args[2])))
+        self.conn.execute("UPDATE records SET raw_json=json_set(raw_json,'$.brand_review_retry_at',1) WHERE id='invented'")
+        with patch("server.creator_brand_review.ai.get_config", return_value={"llm_api_key":"test"}), patch(
+                "server.creator_brand_review.ai.call_llm", return_value=json.dumps({"results":[verdicts[-1]]})):
+            self.assertEqual(1, review_batch(self.conn))
+        method = self.conn.execute("SELECT json_extract(raw_json,'$.brand_review_v1.method') FROM records WHERE id='invented'").fetchone()[0]
+        self.assertEqual("ai_uncertain", method)
         rows = query_records(self.conn, {"brand_id":"comulytic", "channel":"creators"}, limit=10)
         self.assertEqual(["good"], [row["id"] for row in rows])
 
