@@ -875,6 +875,8 @@ def init_db() -> None:
         _repair_feedback_context_labels(conn)
         _repair_linkedin_login_postings(conn)
         _repair_linkedin_people(conn)
+        from .instagram_accounts import seed_plaud_accounts
+        seed_plaud_accounts(conn)
 
 
 def _repair_linkedin_people(conn: sqlite3.Connection) -> None:

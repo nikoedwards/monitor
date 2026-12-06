@@ -62,6 +62,7 @@ def list_records(
     sentiment: str | None = None,
     intent: str | None = None,
     platform: str | None = None,
+    link_id: str | None = None,
     publication_domain: str | None = None,
     publication_name: str | None = None,
     region: str | None = None,
@@ -934,6 +935,8 @@ def _by_subchannel(records: list[dict]) -> list[dict]:
 def marketing_summary(
     brand_id: str | None = None,
     channel: str | None = None,
+    platform: str | None = None,
+    link_id: str | None = None,
     days: int = 30,
     start_date: str | None = None,
     end_date: str | None = None,
@@ -941,7 +944,8 @@ def marketing_summary(
 ):
     start, end = resolve_window(days, start_date, end_date)
     records = query_records(
-        conn, {"brand_id": brand_id, "dimension": "marketing", "channel": channel, "start_date": start, "end_date": end}, limit=1000
+        conn, {"brand_id": brand_id, "dimension": "marketing", "channel": channel, "start_date": start,
+               "end_date": end, "link_id": link_id, "platform": platform}, limit=1000
     )
     by_channel = Counter(r.get("channel") or "unknown" for r in records)
     by_platform = Counter(r.get("platform") or "unknown" for r in records)

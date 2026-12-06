@@ -187,10 +187,10 @@ class SourceStatusTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT count(*) FROM records").fetchone()[0], 1)
 
     @patch("server.connectors.social._public_social_posts", side_effect=FetchError("HTTP 429"))
-    def test_all_accounts_failing_is_error_even_when_batch_empty(self, instagram):
+    def test_blocked_account_keeps_its_precise_status_even_when_batch_empty(self, instagram):
         self.social_link("instagram")
         result = run_collector(self.conn, get_spec("social_accounts"), {"id": "brand-1", "_force_collect": True})
-        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["status"], "blocked")
         self.assertEqual(result["created"], 0)
 
     def test_failed_account_retries_hourly_despite_successful_daily_brand_run(self):

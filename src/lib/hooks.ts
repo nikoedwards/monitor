@@ -447,11 +447,11 @@ function useFeedbackSummaries(targets: { id: string; title?: string; body: strin
   });
 }
 
-export function useMarketingSummary(brandId?: string, channel?: string, range?: TimeRange) {
+export function useMarketingSummary(brandId?: string, channel?: string, range?: TimeRange, platform?: string, linkId?: string) {
   const rp = rangeParams(range);
   return useQuery({
-    queryKey: ["marketing-summary", brandId, channel, rp],
-    queryFn: () => api.get<any>(`/api/marketing/summary${qs({ brand_id: brandId, channel, ...rp })}`),
+    queryKey: ["marketing-summary", brandId, channel, rp, platform, linkId],
+    queryFn: () => api.get<any>(`/api/marketing/summary${qs({ brand_id: brandId, channel, ...rp, platform, link_id: linkId })}`),
     enabled: !!brandId,
   });
 }
@@ -501,6 +501,7 @@ export function useAds(brandId?: string, range?: TimeRange, filters?: Record<str
 
 // ---------------------------------------------------------------- insights summary (LLM)
 export type SummaryFilters = {
+  link_id?: string;
   sources?: string[];
   sentiment?: string;
   platform?: string;
@@ -1230,8 +1231,8 @@ export function useSourceMutations() {
   const qc = useQueryClient();
   return {
     collect: useMutation({
-      mutationFn: ({ sourceId, brandId, lookbackDays }: { sourceId: string; brandId: string; lookbackDays?: number }) =>
-        api.post<any>(`/api/sources/${sourceId}/collect${qs({ brand_id: brandId, lookback_days: lookbackDays })}`),
+      mutationFn: ({ sourceId, brandId, lookbackDays, linkId }: { sourceId: string; brandId: string; lookbackDays?: number; linkId?: string }) =>
+        api.post<any>(`/api/sources/${sourceId}/collect${qs({ brand_id: brandId, lookback_days: lookbackDays, link_id: linkId })}`),
       onSuccess: () => {
         qc.invalidateQueries({ queryKey: ["monitoring-status"] });
         qc.invalidateQueries({ queryKey: ["sources"] });

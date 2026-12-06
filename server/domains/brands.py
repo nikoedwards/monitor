@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from .. import ai
 from ..config import SCHEDULER_ENABLED
 from ..connectors.reddit_schedule import reddit_provider
+from ..instagram_accounts import account_links, profile_handle
 from ..fetchers import FetchError, fetch_page
 from ..schemas import AiDraftIn, BrandAnalyzeIn, BrandFromDraftIn, BrandIn, LinkIn, LinkUpdate, ProductIn
 from ..util import (
@@ -172,6 +173,7 @@ def create_from_draft(payload: BrandFromDraftIn, conn: sqlite3.Connection = Depe
     for link in payload.links:
         if not (link.url or "").strip():
             continue
+        url = checked_profile_url(conn, brand_id, link.dimension, link.channel, link.platform, link.url)
         conn.execute(
             """
             INSERT INTO links (id, brand_id, dimension, channel, platform, url, canonical_url,
@@ -180,7 +182,7 @@ def create_from_draft(payload: BrandFromDraftIn, conn: sqlite3.Connection = Depe
             """,
             (
                 new_id(), brand_id, link.dimension, link.channel, link.platform,
-                link.url, canonical_url(link.url), link.label, now, now,
+                url, canonical_url(url), link.label, now, now,
             ),
         )
     return brand_to_dict(conn.execute("SELECT * FROM brands WHERE id = ?", (brand_id,)).fetchone())
@@ -248,12 +250,25 @@ def list_links(
     return {"links": [link_to_dict(r) for r in rows]}
 
 
+def checked_profile_url(conn, brand_id, dimension, channel, platform, url, link_id=None):
+    if (dimension, channel, (platform or "").lower()) != ("marketing", "social", "instagram"):
+        return url
+    handle = profile_handle(url)
+    if not handle:
+        raise HTTPException(status_code=400, detail="请输入 Instagram 账号主页链接")
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    if any(row["id"] != link_id and profile_handle(row["url"]) == handle for row in account_links(conn, brand_id)):
+        raise HTTPException(status_code=409, detail="此品牌已经配置了这个 Instagram 账号")
+    return f"https://www.instagram.com/{handle}/"
+
+
 @router.post("/links", status_code=201)
 def create_link(payload: LinkIn, conn: sqlite3.Connection = Depends(get_conn)):
     fetch_brand(conn, payload.brand_id)
     now = utc_now()
     link_id = new_id()
-    url = payload.url or ""
+    url = checked_profile_url(conn, payload.brand_id, payload.dimension, payload.channel, payload.platform, payload.url or "")
     conn.execute(
         """
         INSERT INTO links (id, brand_id, product_id, dimension, channel, platform, url,
@@ -276,6 +291,8 @@ def update_link(link_id: str, payload: LinkUpdate, conn: sqlite3.Connection = De
     if not existing:
         raise HTTPException(status_code=404, detail="Link not found")
     data = {**dict(existing), **payload.model_dump(exclude_none=True), "updated_at": utc_now()}
+    if payload.url is not None or payload.platform is not None:
+        data["url"] = checked_profile_url(conn, data["brand_id"], data["dimension"], data["channel"], data["platform"], data["url"], link_id)
     data["canonical_url"] = canonical_url(data.get("url") or "")
     # Preserve provider settings when updating ordinary link fields.  The
     # request may omit `config`; only an explicitly supplied config replaces
@@ -288,11 +305,11 @@ def update_link(link_id: str, payload: LinkUpdate, conn: sqlite3.Connection = De
             config = {}
     conn.execute(
         """UPDATE links
-           SET url = ?, canonical_url = ?, label = ?, status = ?, platform = ?,
+           SET url = ?, canonical_url = ?, label = ?, region = ?, status = ?, platform = ?,
                config_json = ?, updated_at = ?
            WHERE id = ?""",
         (
-            data["url"], data["canonical_url"], data["label"], data["status"],
+            data["url"], data["canonical_url"], data["label"], data["region"], data["status"],
             data["platform"], json.dumps(config or {}, ensure_ascii=False),
             data["updated_at"], link_id,
         ),

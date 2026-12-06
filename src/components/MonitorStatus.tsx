@@ -41,16 +41,23 @@ export function MonitorStatus({ brandId, dimension }: { brandId?: string; dimens
   );
 }
 
-export function SocialAccountStatus({ brandId }: { brandId?: string }) {
+export function SocialAccountStatus({ brandId, accountNames = {} }: { brandId?: string; accountNames?: Record<string, string> }) {
   const { data } = useMonitoringStatus(brandId, "marketing");
   const accounts = data?.sources?.find((source: any) => source.id === "social_accounts")?.accounts || [];
   const labels: Record<string, string> = { ok: "采集正常", empty: "暂无新帖", partial: "部分结果未能核对", unsupported: "尚未支持", error: "采集失败", blocked: "访问受限", network: "网络异常", needs_credential: "需要凭证", profile_only: "仅获取主页", rate_limited: "平台限流", permission_denied: "缺少搜索权限", payment_required: "需补充额度" };
   if (!accounts.length) return null;
-  return <div className="flex flex-wrap gap-3 text-[12px]" aria-label="社媒账号采集状态">
-    {accounts.map((account: any) => <div key={account.id} className="rounded-md border px-3 py-2" style={{ borderColor: "var(--hairline)", color: ["ok", "empty"].includes(account.last_status) ? "var(--body)" : "var(--warning, #b45309)" }} title={account.last_error || ""}>
-      <span className="font-medium">{account.platform === "instagram" ? "Instagram" : account.platform === "youtube" ? "YouTube" : account.platform === "linkedin" ? "LinkedIn" : account.platform === "x" ? "X" : account.platform}</span>
+  const instagram = accounts.filter((account: any) => account.platform === "instagram");
+  const errors = instagram.filter((account: any) => account.last_status && !["ok", "empty"].includes(account.last_status)).length;
+  const renderAccount = (account: any) => <div key={account.id} className="rounded-md border px-3 py-2" style={{ borderColor: "var(--hairline)", color: ["ok", "empty"].includes(account.last_status) ? "var(--body)" : "var(--warning, #b45309)" }} title={account.last_error || ""}>
+      <span className="font-medium">{account.platform === "instagram" ? accountNames[account.id] || "Instagram" : account.platform === "youtube" ? "YouTube" : account.platform === "linkedin" ? "LinkedIn" : account.platform === "x" ? "X" : account.platform}</span>
       {` · ${labels[account.last_status] || "等待采集"} · ${fmtDateTime(account.last_collect_at)}`}
       {account.last_error && <div className="mt-1 max-w-lg">{account.last_error}</div>}
-    </div>)}
+    </div>;
+  return <div className="flex flex-wrap gap-3 text-[12px]" aria-label="社媒账号采集状态">
+    {instagram.length > 1 && <details className="rounded-md border px-3 py-2">
+      <summary className="cursor-pointer">Instagram · {instagram.length} 个账号{errors > 0 && ` · ${errors} 个异常`}</summary>
+      <div className="mt-2 grid gap-2 sm:grid-cols-2">{instagram.map(renderAccount)}</div>
+    </details>}
+    {accounts.filter((account: any) => instagram.length <= 1 || account.platform !== "instagram").map(renderAccount)}
   </div>;
 }

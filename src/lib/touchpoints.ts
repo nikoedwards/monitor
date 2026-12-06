@@ -49,7 +49,7 @@ export const TOUCHPOINTS: TouchpointSection[] = [
     title: "社媒",
     dimension: "marketing",
     platforms: [
-      { platform: "instagram", label: "Instagram", channel: "social", dataSource: "公开账号最近帖子及互动数据", method: "无登录浏览器公开接口，每日自采", requires: "无需付费 Token；仅支持公开账号，页面风控时会显示采集状态" },
+      { platform: "instagram", label: "Instagram", channel: "social", multi: true, dataSource: "公开账号最近帖子及互动数据", method: "无登录浏览器公开接口，每日自采", requires: "无需付费 Token；仅支持公开账号，页面风控时会显示采集状态" },
       { platform: "tiktok", label: "TikTok", channel: "social", dataSource: "公开账号最近视频及播放/互动数据", method: "公开主页 + yt-dlp 网页提取，每日自采", requires: "无需付费 Token；仅支持公开账号" },
       { platform: "x", label: "X (Twitter)", channel: "social", dataSource: "官方账号公开内容", method: "按账号核对公开索引原帖", requires: "无需 Token；覆盖已被索引的帖子。可选接入账号时间线 API" },
       { platform: "youtube", label: "YouTube", channel: "social", dataSource: "官方频道最新视频", method: "公开 Atom feed，每日采集", requires: "无需 API key；链接需指向公开频道主页" },

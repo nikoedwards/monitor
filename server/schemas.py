@@ -180,6 +180,7 @@ class WebMonitorUpdate(BaseModel):
 
 
 class LinkUpdate(BaseModel):
+    region: Optional[str] = None
     url: Optional[str] = None
     label: Optional[str] = None
     status: Optional[str] = None

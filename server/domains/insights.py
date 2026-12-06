@@ -426,10 +426,10 @@ def _generate_overview_summary(conn: sqlite3.Connection, brand_id: str, start: s
 
 
 @router.get("/insights/summary")
-def insights_summary(brand_id: str | None = None, dimension: str | None = None, channel: str | None = None, start_date: str | None = None, end_date: str | None = None, sources: str | None = None, sentiment: str | None = None, platform: str | None = None, platforms: str | None = None, publication_domain: str | None = None, publication_name: str | None = None, q: str | None = None, product_id: str | None = None, matched_product_id: str | None = None, intent: str | None = None, region: str | None = None, data_type: str | None = None, refresh: bool = False, cached_only: bool = False, background: bool = False, conn: sqlite3.Connection = Depends(get_conn)):
+def insights_summary(brand_id: str | None = None, dimension: str | None = None, channel: str | None = None, start_date: str | None = None, end_date: str | None = None, sources: str | None = None, sentiment: str | None = None, platform: str | None = None, platforms: str | None = None, link_id: str | None = None, publication_domain: str | None = None, publication_name: str | None = None, q: str | None = None, product_id: str | None = None, matched_product_id: str | None = None, intent: str | None = None, region: str | None = None, data_type: str | None = None, refresh: bool = False, cached_only: bool = False, background: bool = False, conn: sqlite3.Connection = Depends(get_conn)):
     start, end = resolve_window(None, start_date, end_date)
     filters = {key: value for key, value in {
-        "sources": sources, "sentiment": sentiment, "platform": platform, "platforms": platforms,
+        "sources": sources, "sentiment": sentiment, "platform": platform, "platforms": platforms, "link_id": link_id,
         "publication_domain": publication_domain, "publication_name": publication_name, "q": q,
         "product_id": product_id, "matched_product_id": matched_product_id, "intent": intent,
         "region": region, "data_type": data_type,

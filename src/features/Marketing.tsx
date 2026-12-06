@@ -9,7 +9,8 @@ import { CreatorSourceStatus } from "../components/CreatorSourceStatus";
 import { CreatorCollectionLogic } from "../components/CreatorCollectionLogic";
 import { TimeRangePicker } from "../components/TimeRangePicker";
 import { ExecutiveMarketingSummary, SmartSummary } from "../components/SmartSummary";
-import { useAds, useAdsSummary, useMarketingOverview, useMarketingSummary, useRecords } from "../lib/hooks";
+import { useAds, useAdsSummary, useMarketingOverview, useMarketingSummary, useLinks, useRecords } from "../lib/hooks";
+import { instagramAccountName } from "../lib/instagram";
 import type { MarketingAd, MarketingAdsSummary } from "../lib/api";
 import { useTimeRange, rangeParams } from "../lib/timeRange";
 import { CHANNEL_LABEL, fmtDate, fmtNum } from "../lib/format";
@@ -84,13 +85,19 @@ export default function Marketing() {
   const [selectedPublication, setSelectedPublication] = useState<PublicationStat | null>(null);
   const [trendMetric, setTrendMetric] = useState<"volume" | "reach">("volume");
   const [socialPlatform, setSocialPlatform] = useState("all");
+  const [instagramId, setInstagramId] = useState("");
   const contentStreamRef = useRef<HTMLDivElement>(null);
   const activeChannel = view === "channel" ? channel : undefined;
   useEffect(() => {
     setTrendMetric("volume");
   }, [activeChannel, brandId]);
   const showFeed = !!activeChannel && activeChannel !== "ads";
-  const { data: summary, isLoading } = useMarketingSummary(showFeed ? brandId : undefined, activeChannel, range);
+  const { data: links = [] } = useLinks(activeChannel === "social" ? brandId : undefined, "marketing", "social");
+  const instagramLinks = links.filter((link) => link.platform === "instagram");
+  const accountNames = Object.fromEntries(instagramLinks.map((link) => [link.id, instagramAccountName(link)]));
+  const platform = activeChannel === "social" && socialPlatform !== "all" ? socialPlatform : undefined;
+  const linkId = platform === "instagram" && instagramLinks.length > 1 && accountNames[instagramId] ? instagramId : undefined;
+  const { data: summary, isLoading } = useMarketingSummary(showFeed ? brandId : undefined, activeChannel, range, platform, linkId);
   const selectedPublicationTotal = selectedPublication
     ? (summary?.by_publication || []).find((item: PublicationStat) =>
         selectedPublication.domain
@@ -102,7 +109,8 @@ export default function Marketing() {
     brand_id: brandId,
     dimension: "marketing",
     channel: selectedPublication ? "media" : activeChannel,
-    platform: activeChannel === "social" && socialPlatform !== "all" ? socialPlatform : undefined,
+    platform,
+    link_id: linkId,
     publication_domain: selectedPublication?.domain || undefined,
     publication_name: selectedPublication?.name || undefined,
     ...rangeParams(range),
@@ -121,18 +129,9 @@ export default function Marketing() {
     if (view !== "channel" || channel !== "media") setSelectedPublication(null);
   }, [view, channel]);
   useEffect(() => {
-    if (activeChannel !== "social") {
-      if (socialPlatform !== "all") setSocialPlatform("all");
-      return;
-    }
-    if (
-      summary
-      && socialPlatform !== "all"
-      && !(summary.by_platform || []).some((item: { platform: string }) => item.platform === socialPlatform)
-    ) {
-      setSocialPlatform("all");
-    }
-  }, [activeChannel, socialPlatform, summary]);
+    setSocialPlatform("all");
+    setInstagramId("");
+  }, [activeChannel, brandId]);
   useEffect(() => {
     if (!selectedPublication) return;
     const frame = requestAnimationFrame(() => {
@@ -195,7 +194,7 @@ export default function Marketing() {
         subtitle="媒体公关、广告、红人、社群与社交声量"
         action={<div className="flex flex-wrap items-center gap-2"><TimeRangePicker /><MonitorStatus brandId={brandId} dimension="marketing" /></div>}
       />
-      {isSocial && <SocialAccountStatus brandId={brandId} />}
+      {isSocial && <SocialAccountStatus brandId={brandId} accountNames={accountNames} />}
       {channel === "creators" && <CreatorSourceStatus brandId={brandId} />}
       {channel === "creators" && <CreatorCollectionLogic compact />}
 
@@ -214,6 +213,17 @@ export default function Marketing() {
         />
       </div>
 
+      {isSocial && <div className="flex flex-wrap items-center gap-4 text-sm">
+        <label>平台 <select className="h-8 rounded-md border border-[var(--hairline)] bg-[var(--bg-soft)] px-2" value={socialPlatform} onChange={(event) => { setSocialPlatform(event.target.value); setInstagramId(""); }}>
+          <option value="all">全部平台</option>
+          {[...new Set<string>([...links.map((link) => link.platform || ""), ...(summary.by_platform || []).map((row: {platform: string}) => row.platform), socialPlatform])]
+            .filter((key) => key && key !== "all").sort().map((key) => <option key={key} value={key}>{PLATFORM_LABEL[key] || key}</option>)}
+        </select></label>
+        {platform === "instagram" && instagramLinks.length > 1 && <label>账号 <select className="h-8 rounded-md border border-[var(--hairline)] bg-[var(--bg-soft)] px-2" value={linkId || ""} onChange={(event) => setInstagramId(event.target.value)}>
+          <option value="">全部账号</option>
+          {instagramLinks.map((link) => <option key={link.id} value={link.id}>{accountNames[link.id]}</option>)}
+        </select></label>}
+      </div>}
       {isCommunity ? (
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           <StatCard label="新增帖子" value={fmtNum(summary.posts)} tone="accent" />
@@ -346,7 +356,7 @@ export default function Marketing() {
 
       {!isCreators && <Card>
         <SectionTitle title="智能总结" subtitle={isCommunity ? "查看用户反复提及的体验、具体诉求和原文依据" : "基于所选时间范围与渠道的记录，由大模型生成要点 / 情绪 / 代表内容"} />
-        <SmartSummary brandId={brandId} dimension="marketing" channel={activeChannel} range={range} filters={{ platform: activeChannel === "social" && socialPlatform !== "all" ? socialPlatform : undefined, platforms: isCommunity && hidden.size ? (() => { const visible = (summary?.by_platform || []).map((item: any) => item.platform).filter((item: string) => item && !hidden.has(item)); return visible.length ? visible : ["__none__"]; })() : undefined, publication_domain: selectedPublication?.domain, publication_name: selectedPublication?.name }} />
+        <SmartSummary brandId={brandId} dimension="marketing" channel={activeChannel} range={range} filters={{ platform, link_id: linkId, platforms: isCommunity && hidden.size ? (() => { const visible = (summary?.by_platform || []).map((item: any) => item.platform).filter((item: string) => item && !hidden.has(item)); return visible.length ? visible : ["__none__"]; })() : undefined, publication_domain: selectedPublication?.domain, publication_name: selectedPublication?.name }} />
       </Card>}
 
       <Card>
@@ -356,6 +366,7 @@ export default function Marketing() {
         ) : <RecordList
           key={JSON.stringify([brandId, activeChannel, range.start_date, range.end_date, [...hidden].sort()])}
           records={shownRecords}
+          accountNames={isSocial ? accountNames : undefined}
           summarizeCommunity={isCommunity}
           variant={channel === "social" || channel === "creators" ? "social-cards" : "list"}
           emptyHint={channel === "creators"

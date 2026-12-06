@@ -742,6 +742,8 @@ def collect_social_accounts(conn: sqlite3.Connection, brand: dict, *, begin_writ
     pending = []
     errors = []
     for link in _active_links(conn, brand.get("id") or "", force=force):
+        if brand.get("_social_link_id") and link["id"] != brand["_social_link_id"]:
+            continue
         channel_id = None
         platform = (link.get("platform") or "").strip().lower()
         try:

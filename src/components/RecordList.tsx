@@ -487,7 +487,7 @@ function SocialThumbnail({ record }: { record: RecordItem }) {
   );
 }
 
-function SocialRecordCard({ record }: { record: RecordItem }) {
+function SocialRecordCard({ record, accountName }: { record: RecordItem; accountName?: string }) {
   const title = (record.title || record.body || "社交媒体内容").trim();
   const body = (record.body || "").trim();
   const showBody = body && body !== title;
@@ -518,7 +518,7 @@ function SocialRecordCard({ record }: { record: RecordItem }) {
           </div>
         )}
         <div className="mt-auto flex items-center justify-between gap-3 pt-4 text-[12px]" style={{ color: "var(--mute)" }}>
-          <span className="truncate">{record.author || (record.metrics?.author_handle as string) || "官方账号"}</span>
+          <span className="truncate">{accountName || record.author || (record.metrics?.author_handle as string) || "官方账号"}</span>
           <span className="shrink-0 whitespace-nowrap">{record.raw?.date_source === "index_pub_date" ? "索引标注 " : ""}{fmtDateTime(record.occurred_at)}</span>
         </div>
       </div>
@@ -531,11 +531,13 @@ export function RecordList({
   emptyHint,
   variant = "list",
   summarizeCommunity = false,
+  accountNames,
 }: {
   records: RecordItem[];
   emptyHint?: string;
   variant?: "list" | "social-cards";
   summarizeCommunity?: boolean;
+  accountNames?: Record<string, string>;
 }) {
   const [visibleCount, setVisibleCount] = useState(12);
   const visible = summarizeCommunity ? records.slice(0, visibleCount) : records;
@@ -547,7 +549,7 @@ export function RecordList({
   if (variant === "social-cards") {
     return (
       <div className="columns-1 gap-4 md:columns-2 xl:columns-3">
-        {records.map((record) => <SocialRecordCard key={record.id} record={record} />)}
+        {records.map((record) => <SocialRecordCard key={record.id} record={record} accountName={accountNames?.[record.link_id || ""]} />)}
       </div>
     );
   }

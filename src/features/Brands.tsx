@@ -264,6 +264,13 @@ function TouchpointSlot({ brandId, section, platform, label, channel, placeholde
   const sync = useSalesSync();
   const socialCollect = useSourceMutations().collect;
   const [val, setVal] = useState(link?.url || "");
+  const isInstagram = section.key === "social" && platform === "instagram";
+  const [market, setMarket] = useState(link?.region || "");
+  const [verification, setVerification] = useState(String(link?.config?.verification_url || ""));
+  useEffect(() => {
+    setMarket(link?.region || "");
+    setVerification(String(link?.config?.verification_url || ""));
+  }, [link?.id, link?.region, link?.config?.verification_url]);
   const [feedback, setFeedback] = useState<SlotFeedback | null>(null);
   useEffect(() => { setVal(link?.url || ""); }, [link?.id, link?.url]);
 
@@ -271,7 +278,8 @@ function TouchpointSlot({ brandId, section, platform, label, channel, placeholde
   const isAutoSocial = section.key === "social";
   const paused = link?.status === "paused";
   const url = val.trim();
-  const dirty = url !== (link?.url || "");
+  const urlChanged = url !== (link?.url || "");
+  const dirty = urlChanged || (isInstagram && (market.trim() !== (link?.region || "") || verification.trim() !== (link?.config?.verification_url || "")));
   const busy = addLink.isPending || updateLink.isPending || sync.isPending || socialCollect.isPending;
 
   const runSync = async (linkId: string) => {
@@ -309,14 +317,15 @@ function TouchpointSlot({ brandId, section, platform, label, channel, placeholde
     }
   };
 
-  const runSocialSync = async () => {
+  const runSocialSync = async (linkId: string) => {
     setFeedback({ kind: "pending" });
     try {
-      const res: any = await socialCollect.mutateAsync({ sourceId: "social_accounts", brandId });
+      const res: any = await socialCollect.mutateAsync({ sourceId: "social_accounts", brandId, linkId });
       const n = res?.created ?? 0;
       if (n > 0) setFeedback({ kind: "ok", text: `✓ 新增 ${n} 条内容` });
-      else if (res?.status === "ok") setFeedback({ kind: "ok", text: "✓ 已刷新现有内容指标" });
-      else setFeedback(null);
+      else if (res?.account_status === "empty") setFeedback({ kind: "ok", text: "✓ 已检查，暂无新帖" });
+      else if ((res?.account_status || res?.status) === "ok") setFeedback({ kind: "ok", text: "✓ 已刷新现有内容指标" });
+      else setFeedback({ kind: "err", text: res?.account_message || res?.error || "请查看该账号的采集状态" });
     } catch (e: any) {
       setFeedback({ kind: "err", text: e?.message || "采集失败" });
     }
@@ -324,16 +333,22 @@ function TouchpointSlot({ brandId, section, platform, label, channel, placeholde
 
   const save = async () => {
     if (!url) return;
-    let linkId = link?.id;
-    if (link) {
-      if (dirty) await updateLink.mutateAsync({ id: link.id, url });
-    } else {
-      const created: any = await addLink.mutateAsync({ brand_id: brandId, dimension: section.dimension, channel, platform, url, label, config: isAutoSales ? salesConfig(channel, url) : undefined });
-      linkId = created?.id;
+    const metadata = isInstagram ? { region: market.trim(), config: { ...link?.config, verification_url: verification.trim() } } : {};
+    try {
+      let linkId = link?.id;
+      if (link) {
+        if (dirty) await updateLink.mutateAsync({ id: link.id, ...(urlChanged ? { url } : {}), ...metadata });
+      } else {
+        const created = await addLink.mutateAsync({ brand_id: brandId, dimension: section.dimension, channel, platform, url, label, config: isAutoSales ? salesConfig(channel, url) : undefined, ...metadata });
+        linkId = created.id;
+        if (grouped) { setVal(""); setMarket(""); setVerification(""); }
+      }
+      if (isAutoSales && linkId) await runSync(linkId);
+      else if (isAutoSocial && linkId && urlChanged && !paused) await runSocialSync(linkId);
+      else setFeedback({ kind: "saved", text: "✓ 已保存" });
+    } catch (error) {
+      setFeedback({ kind: "err", text: error instanceof Error ? error.message : "保存失败" });
     }
-    if (isAutoSales && linkId) await runSync(linkId);
-    else if (isAutoSocial && linkId) await runSocialSync();
-    else setFeedback({ kind: "saved", text: "✓ 已保存" });
   };
 
   const clear = async () => {
@@ -343,7 +358,7 @@ function TouchpointSlot({ brandId, section, platform, label, channel, placeholde
   };
 
   return (
-    <div className="flex items-center gap-2" style={paused ? { opacity: 0.6 } : undefined}>
+    <div className={`flex items-center gap-2 ${isInstagram ? "flex-wrap" : ""}`} style={paused ? { opacity: 0.6 } : undefined}>
       {!grouped && (
         <span className="w-28 shrink-0 text-[13px] flex items-center gap-1.5" style={{ color: link ? "var(--ink)" : "var(--mute)" }}>
           <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ background: link && !dirty ? "var(--accent)" : "var(--hairline-strong)" }} />
@@ -355,16 +370,22 @@ function TouchpointSlot({ brandId, section, platform, label, channel, placeholde
         <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ background: link && !dirty ? "var(--accent)" : "var(--hairline-strong)" }} />
       )}
       <Input
+        className={isInstagram ? "min-w-48 flex-1" : undefined}
+        aria-label={isInstagram ? "Instagram 账号主页" : undefined}
         value={val}
         onChange={(e) => { setVal(e.target.value); setFeedback(null); }}
         onKeyDown={(e) => { if (e.key === "Enter" && dirty && url) save(); }}
         placeholder={placeholder || `${label} 链接`}
       />
 
+      {isInstagram && <>
+        <Input className="max-w-36" aria-label="账号市场" placeholder="市场，如日本" value={market} onChange={(e) => setMarket(e.target.value)} />
+        <Input className="max-w-64" aria-label="核对来源网址" placeholder="核对来源网址" value={verification} onChange={(e) => setVerification(e.target.value)} />
+      </>}
       {/* explicit save when there are unsaved edits */}
       {dirty && url && (
         <Button size="sm" variant="primary" disabled={busy} onClick={save} className="shrink-0 whitespace-nowrap">
-          {busy ? "处理中…" : isAutoSales ? "保存并同步" : isAutoSocial ? "保存并采集" : "保存"}
+          {busy ? "处理中…" : isAutoSales ? "保存并同步" : isAutoSocial && urlChanged && !paused ? "保存并采集" : "保存"}
         </Button>
       )}
 
@@ -376,7 +397,7 @@ function TouchpointSlot({ brandId, section, platform, label, channel, placeholde
       )}
 
       {!dirty && link && isAutoSocial && (
-        <Button size="sm" disabled={busy} onClick={runSocialSync} className="shrink-0 whitespace-nowrap">
+        <Button size="sm" disabled={busy || paused} onClick={() => runSocialSync(link.id)} className="shrink-0 whitespace-nowrap">
           {socialCollect.isPending ? "采集中…" : "立即采集"}
         </Button>
       )}

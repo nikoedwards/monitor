@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from typing import Iterator
@@ -130,6 +131,7 @@ def query_records(conn: sqlite3.Connection, filters: dict, limit: int = 200, *,
     creator_products: dict[str, list[dict]] = {}
     creator_product_queries_cache: dict[str, list[str]] = {}
     app_policies: dict[str, dict | None] = {}
+    instagram_posts = set()
     for row in rows:
         if row["platform"] in {"app_store", "google_play"} or row["source_id"] in {"app_store_reviews", "google_play_reviews"}:
             app_brand_id = row["brand_id"] or ""
@@ -179,6 +181,13 @@ def query_records(conn: sqlite3.Connection, filters: dict, limit: int = 200, *,
                 relevance_record, brand_name
             ):
                 continue
+        if row["source_id"] == "social_accounts" and row["platform"] == "instagram":
+            match = re.search(r"/(?:p|reel|tv)/([\w-]+)(?:[/?#]|$)", row["url"] or "")
+            if match:
+                identity = (row["brand_id"], match[1])
+                if identity in instagram_posts:
+                    continue
+                instagram_posts.add(identity)
         item = record_to_dict(row, include_sentiment_explanation=include_sentiment_explanation)
         if row["channel"] == "creators" or row["data_type"] == "creator_post":
             brand_id = row["brand_id"] or ""

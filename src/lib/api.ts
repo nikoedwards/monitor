@@ -140,6 +140,7 @@ export interface VoiceIssuePreview {
 
 export interface RecordItem {
   id: string;
+  link_id?: string;
   brand_id?: string;
   product_id?: string;
   source_id: string;

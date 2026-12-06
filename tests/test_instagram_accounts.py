@@ -1,0 +1,69 @@
+import sqlite3
+import unittest
+from unittest.mock import patch
+
+from fastapi import HTTPException
+
+from server.connectors.social import collect_social_accounts
+from server.db import SCHEMA
+from server.domains.brands import create_link, update_link
+from server.domains.content import list_records, marketing_summary
+from server.domains.insights import _summary_records
+from server.instagram_accounts import account_links, profile_handle, seed_plaud_accounts
+from server.records import insert_record
+from server.schemas import LinkIn, LinkUpdate
+
+
+class InstagramAccountsTest(unittest.TestCase):
+    def setUp(self):
+        self.conn = sqlite3.connect(":memory:")
+        self.addCleanup(self.conn.close)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.executescript(SCHEMA)
+        self.conn.execute("INSERT INTO brands(id, name, slug, created_at, updated_at) VALUES ('b', 'Plaud', 'plaud', '2026-12-01', '2026-12-01')")
+        self.global_account = create_link(LinkIn(brand_id="b", dimension="marketing", channel="social",
+                                                  platform="instagram", url="https://instagram.com/PLAUD_official/?ref=x"), self.conn)
+        seed_plaud_accounts(self.conn)
+        self.links = {profile_handle(row["url"]): row["id"] for row in account_links(self.conn, "b")}
+
+    def test_seed_preserves_identity_metadata_edits_and_deletions(self):
+        self.assertEqual(len(self.links), 12)
+        self.assertEqual(self.global_account["id"], self.links["plaud_official"])
+        updated = update_link(self.links["plaud_sg"], LinkUpdate(region="东南亚"), self.conn)
+        self.assertEqual(updated["region"], "东南亚")
+        self.assertTrue(updated["config"]["verification_url"])
+        self.conn.execute("DELETE FROM links WHERE id=?", (self.links["plaud_uk"],))
+        seed_plaud_accounts(self.conn)
+        self.assertEqual(len(account_links(self.conn, "b")), 11)
+        with self.assertRaises(HTTPException) as error:
+            create_link(LinkIn(brand_id="b", dimension="marketing", channel="social", platform="instagram",
+                               url="https://www.instagram.com/PLAUD_SG/?ref=a"), self.conn)
+        self.assertEqual(error.exception.status_code, 409)
+
+    def test_manual_collect_fetches_only_the_selected_link(self):
+        with patch("server.connectors.social._public_social_posts", return_value=[]) as fetch:
+            collect_social_accounts(self.conn, {"id": "b", "_force_collect": True,
+                                                "_social_link_id": self.links["plaud_japan"]})
+        fetch.assert_called_once_with("instagram", "https://www.instagram.com/plaud_japan/")
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM links WHERE last_collect_at IS NOT NULL").fetchone()[0], 1)
+
+    def test_combined_and_filtered_feed_metrics_trend_and_summary(self):
+        for handle, path in [("plaud_official", "p/shared"), ("plaud_japan", "reel/shared"),
+                             ("plaud_japan", "p/local")]:
+            insert_record(self.conn, {"source_id": "social_accounts", "brand_id": "b", "dimension": "marketing",
+                          "channel": "social", "platform": "instagram", "data_type": "social_post",
+                          "link_id": self.links[handle], "body": "Plaud post", "metrics": {"likes": 4},
+                          "occurred_at": "2026-12-01", "url": f"https://www.instagram.com/{path}/"})
+        base = dict(brand_id="b", channel="social", platform="instagram", start_date="2026-12-01", end_date="2026-12-06")
+        for handle, count in [(None, 2), ("plaud_official", 1), ("plaud_japan", 2), ("plaud_sg", 0)]:
+            link_id = self.links.get(handle)
+            with self.subTest(handle=handle):
+                feed = list_records(conn=self.conn, **base, link_id=link_id)["records"]
+                summary = marketing_summary(conn=self.conn, **base, link_id=link_id)
+                evidence = _summary_records(self.conn, "b", "marketing", "social", base["start_date"], base["end_date"],
+                                            {"link_id": link_id, "platform": "instagram"})
+                self.assertEqual((len(feed), summary["total"], len(evidence)), (count, count, count))
+                self.assertEqual(summary["total_likes"], count * 4)
+                self.assertEqual(sum(point["total"] for point in summary["trend"]), count)
+                if link_id:
+                    self.assertTrue(all(record["link_id"] == link_id for record in feed + evidence))

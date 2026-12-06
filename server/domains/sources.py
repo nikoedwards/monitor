@@ -68,6 +68,7 @@ def collect_source(
     source_id: str,
     brand_id: str,
     lookback_days: int | None = None,
+    link_id: str | None = None,
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     spec = get_spec(source_id)
@@ -77,9 +78,19 @@ def collect_source(
     collector_brand = dict(brand)
     if source_id == "social_accounts":
         collector_brand["_force_collect"] = True
+        if link_id:
+            row = conn.execute("SELECT id FROM links WHERE id=? AND brand_id=? AND channel='social' "
+                               "AND dimension='marketing' AND status='active'", (link_id, brand_id)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="未找到启用的社媒账号")
+            collector_brand["_social_link_id"] = link_id
     if lookback_days is not None:
         collector_brand["_collection_lookback_days"] = max(1, min(int(lookback_days), 30))
     result = run_collector(conn, spec, collector_brand)
+    if source_id == "social_accounts" and link_id and result["status"] != "skipped":
+        account = conn.execute("SELECT last_status, last_error FROM links WHERE id=?", (link_id,)).fetchone()
+        result["account_status"] = account["last_status"]
+        result["account_message"] = account["last_error"]
     if lookback_days is not None:
         result["lookback_days"] = collector_brand["_collection_lookback_days"]
     return result
