@@ -52,6 +52,15 @@ CREATE TABLE IF NOT EXISTS reddit_collection_schedule (
   lease_until TEXT
 );
 
+CREATE TABLE IF NOT EXISTS sales_review_feed_runs (
+  brand_id TEXT NOT NULL,
+  host TEXT NOT NULL,
+  scope_hash TEXT NOT NULL,
+  anchor_json TEXT NOT NULL,
+  full_scan_at TEXT NOT NULL,
+  PRIMARY KEY(brand_id, host)
+);
+
 CREATE TABLE IF NOT EXISTS brands (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

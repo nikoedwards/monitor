@@ -1218,7 +1218,7 @@ export function useWebMutations() {
 }
 
 // ---------------------------------------------------------------- monitoring status
-export function useMonitoringStatus(brandId: string | undefined, dimension: "marketing" | "sales") {
+export function useMonitoringStatus(brandId: string | undefined, dimension: "marketing" | "sales" | "voc") {
   return useQuery({
     queryKey: ["monitoring-status", brandId, dimension],
     queryFn: () => api.get<any>(`/api/sources/status${qs({ brand_id: brandId, dimension })}`),

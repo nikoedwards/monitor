@@ -391,6 +391,16 @@ def insert_record_if_new(conn: sqlite3.Connection, payload: dict) -> dict | None
                 (source_id, external_id),
             ).fetchone()
         if existing:
+            if source_id == "amazon_reviews" and (payload.get("raw") or {}).get("text_scope") == "full":
+                excerpt = conn.execute("SELECT 1 FROM records WHERE id=? AND json_extract(raw_json,'$.text_scope')='excerpt'",
+                                       (existing["id"],)).fetchone()
+                if excerpt:
+                    enriched = build_record({**payload, "occurred_at": payload.get("occurred_at") or existing["occurred_at"]})
+                    fields = ("title", "body", "url", "author", "occurred_at", "sentiment", "sentiment_score",
+                              "topics_json", "intent", "metrics_json", "raw_json")
+                    conn.execute("UPDATE records SET " + ", ".join(f"{field}=?" for field in fields) + " WHERE id=?",
+                                 [enriched[field] for field in fields] + [existing["id"]])
+                    return None
             app_metrics = payload.get("metrics") or {}
             if (payload.get("data_type") == "app_metric" and source_id in ("app_store_reviews", "google_play_reviews")
                     and payload.get("occurred_at") and (app_metrics.get("rating_count_observed") is True

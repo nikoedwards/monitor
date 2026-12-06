@@ -179,7 +179,14 @@ def _load_voice_records(conn: sqlite3.Connection, brand_id: str | None, start: s
         {**base, "dimension": "marketing", "channel": "creators"},
         {**base, "dimension": "platform", "channel": "app"},
     ):
-        candidates.extend(query_records(conn, filters, limit=1000, include_sentiment_explanation=enrich))
+        rows = query_records(conn, filters, limit=1000, include_sentiment_explanation=enrich)
+        candidates.extend(rows)
+        # High-volume app reviews can fill the shared VoC window before a
+        # single sales review is returned. Keep both sales feeds represented.
+        if filters.get("dimension") == "voc" and len(rows) == 1000:
+            for source_id in ("amazon_reviews", "dtc_reviews"):
+                candidates.extend(query_records(conn, {**filters, "source_id": source_id}, limit=1000,
+                                                include_sentiment_explanation=enrich))
 
     records: list[dict] = []
     seen: set[str] = set()

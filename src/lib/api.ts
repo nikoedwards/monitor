@@ -126,6 +126,8 @@ export interface VoiceEvidence {
   platform?: string;
   author?: string;
   occurred_at?: string;
+  date_basis?: string;
+  text_scope?: "excerpt" | "full";
   rating?: number | string | null;
   url?: string;
   url_kind?: "source" | "review" | "store" | "thread";
