@@ -1,5 +1,6 @@
 import sqlite3
 import unittest
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -9,7 +10,7 @@ from server.connectors.sales.amazon import ScrapeAmazonProvider
 from server.db import SCHEMA
 from server.domains.content import voc_records
 from server.fetchers import FetchError
-from server.scheduler import _collector_is_due
+from server.scheduler import _collector_is_due, _sales_review_loop
 
 
 def page(url, html="", json_ld=None):
@@ -33,6 +34,22 @@ class SalesReviewTests(unittest.TestCase):
         self.conn.execute("""INSERT INTO sales_listings(id,brand_id,link_id,channel,asin,url,monitor,created_at,updated_at)
             VALUES(?,'brand',?,'amazon',?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""",
             (lid, parent, asin, f"https://www.amazon.com/dp/{asin}", monitor))
+
+    def test_daily_review_jobs_run_even_with_the_browser_slot_busy(self):
+        brand = {"id": "brand"}
+        class Brands:
+            def execute(self, _sql):
+                return [brand]
+        with patch("server.scheduler.db", return_value=nullcontext(Brands())), \
+                patch("server.scheduler.SCHEDULER_WORK_SLOT") as slot, \
+                patch("server.scheduler._collector_is_due", side_effect=[True, False]), \
+                patch("server.scheduler.run_collector") as collect, \
+                patch("server.scheduler.time.sleep", side_effect=StopIteration):
+            with self.assertRaises(StopIteration):
+                _sales_review_loop()
+        self.assertEqual("dtc_reviews", collect.call_args.args[1].id)
+        self.assertEqual(1, collect.call_count)
+        slot.acquire.assert_not_called()
 
     @patch("server.connectors.sales.reviews.fetch_json_post")
     def test_all_active_listings_paginate_dedupe_and_feed_voice(self, post):
@@ -117,6 +134,33 @@ class SalesReviewTests(unittest.TestCase):
             self.assertEqual((status, count), (result["status"], result["created"]))
         self.assertEqual(1, self.conn.execute("SELECT count(*) FROM sales_review_feed_runs").fetchone()[0])
         self.assertEqual("https://shop.example/products/one", self.conn.execute("SELECT url FROM records").fetchone()[0])
+
+    @patch("server.connectors.sales.review_catalog.fetch_json_post")
+    @patch("server.connectors.sales.reviews.fetch_json")
+    @patch("server.connectors.sales.reviews.fetch_page", side_effect=FetchError("HTTP 429"))
+    def test_catalog_matches_exact_product_and_widget_confirms_zero(self, fetch, widget, catalog):
+        self.brand["name"] = "Example"
+        host = "https://shop.example"
+        for handle in ("one", "zero"):
+            self.link(handle, "dtc", f"{host}/products/{handle}")
+        def variant(handle, product, seller_url):
+            return {"url": f"{host}/products/{handle}?variant=4",
+                    "seller": {"url": seller_url, "domain": "example.myshopify.com"},
+                    "seller_product_id": f"gid://shopify/Product/{product}"}
+        variants = [variant("one", 41, host), variant("zero", 42, host), variant("one", 99, "https://elsewhere.example")]
+        catalog.return_value = {"result": {"structuredContent": {"products": [{"variants": variants}]}}}
+        def reply(url):
+            if "product_id=41" in url:
+                return {"html": '<div class="jdgm-rev" data-review-id="r1"><p class="jdgm-rev__body">Great sound</p></div>',
+                        "total_count": 1}
+            self.assertIn("product_id=42", url)
+            return {"html": "", "total_count": 0}
+        widget.side_effect = reply
+        for count in (1, 0):
+            result = run_collector(self.conn, get_spec("dtc_reviews"), self.brand)
+            self.assertEqual(("ok", count), (result["status"], result["created"]))
+        self.assertEqual(2, catalog.call_count)
+        self.assertEqual(("one", "Great sound"), tuple(self.conn.execute("SELECT link_id,body FROM records").fetchone()))
 
     @patch("server.connectors.sales.reviews.fetch_page")
     def test_amazon_public_quote_is_labelled_and_upgraded_by_review_id(self, fetch):

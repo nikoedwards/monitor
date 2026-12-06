@@ -60,13 +60,13 @@ def _collector_is_due(conn, source_id: str, brand_id: str, cadence: str, now: da
     return now >= due_at
 
 
-def _run_due_collections(*, social_only: bool = False, sales_reviews_only: bool = False) -> None:
+def _run_due_collections(*, social_only: bool = False) -> None:
     with db() as conn:
         brands = [dict(r) for r in conn.execute("SELECT * FROM brands").fetchall()]
     if not brands:
         return
     for spec in REGISTRY:
-        if (spec.id in ("amazon_reviews", "dtc_reviews")) != sales_reviews_only:
+        if spec.id in ("amazon_reviews", "dtc_reviews"):
             continue
         if (spec.id == "social_accounts") != social_only or spec.collect is None or spec.status != "ready":
             continue
@@ -222,6 +222,28 @@ def _run_due_web_snapshots() -> None:
             continue
 
 
+def _sales_review_loop() -> None:
+    # These HTTP-only sources can sync while browser-backed collections are busy.
+    from .connectors.registry import get_spec
+
+    while True:
+        try:
+            with db() as conn:
+                brands = [dict(row) for row in conn.execute("SELECT * FROM brands")]
+            for source_id in ("dtc_reviews", "amazon_reviews"):
+                spec = get_spec(source_id)
+                for brand in brands:
+                    try:
+                        with db() as conn:
+                            if _collector_is_due(conn, source_id, brand["id"], spec.cadence, datetime.now(timezone.utc)):
+                                run_collector(conn, spec, brand)
+                    except Exception:
+                        logger.exception("Sales review collection failed for %s / %s", source_id, brand["id"])
+        except Exception:
+            logger.exception("Sales review scheduler cycle failed")
+        time.sleep(min(300, max(60, SCHEDULER_SECONDS)))
+
+
 def _social_loop() -> None:
     # A busy browser slot or interrupted transaction leaves accounts due. Scan
     # again soon without shortening an account's normal cadence or retry delay.
@@ -238,7 +260,6 @@ def _collection_loop() -> None:
         try:
             _run_due_collections()
             _run_due_sales()
-            _run_due_collections(sales_reviews_only=True)
             _run_due_hiring()
             _run_due_market_share_snapshots()
         except Exception:
@@ -383,6 +404,7 @@ def start_scheduler() -> None:
         (review_loop, "monitor-creator-review"),
         (_social_loop, "monitor-social"),
         (_collection_loop, "monitor-collections"),
+        (_sales_review_loop, "monitor-sales-reviews"),
         (_web_snapshot_loop, "monitor-web-snapshots"),
         (_voice_summary_loop, "monitor-voice-summaries"),
         (_reddit_review_loop, "monitor-reddit-review"),

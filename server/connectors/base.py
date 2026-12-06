@@ -171,7 +171,9 @@ def _run_collector(conn: sqlite3.Connection, spec: ConnectorSpec, brand: dict) -
         result["status"] = getattr(payloads, "status", "ok")
         if getattr(payloads, "retry_after", None):
             result["retry_after"] = payloads.retry_after
-        result["error"] = getattr(payloads, "error", "")[:500]
+        # Keep a diagnostic for every configured listing in the sales review panel.
+        error = getattr(payloads, "error", "")
+        result["error"] = error if spec.id in ("amazon_reviews", "dtc_reviews") else error[:500]
         _update_source_stats(conn, spec.id, status=result["status"], error=result["error"], added=created)
         _update_brand_run(conn, spec.id, brand.get("id"), status=result["status"], error=result["error"], added=created)
         if social_write_started:

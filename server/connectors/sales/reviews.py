@@ -15,6 +15,7 @@ from ..base import CollectionBatch
 from . import sellersprite_key
 from .base import OTHER_PRODUCT_ID
 from .dtc import _is_type, _iter_nodes
+from .review_catalog import shopify_products
 
 
 def _targets(conn, brand_id, channel):
@@ -192,6 +193,35 @@ def _structured_reviews(page):
     return rows
 
 
+def _widget_pages(shop, product_id, url, page_size=10):
+    seen = set()
+    page_num = 1
+    placements = 0
+    while True:
+        params = urlencode(dict(shop_domain=shop, platform="shopify", product_id=product_id,
+                                page=page_num, per_page=page_size, sort_by="most-recent"))
+        reply = fetch_json("https://api.judge.me/reviews/reviews_for_widget?" + params)
+        if not isinstance(reply, dict) or not isinstance(reply.get("html"), str):
+            raise FetchError("Judge.me 评论接口未返回列表")
+        rows = _judge_cards(BeautifulSoup(reply["html"], "html.parser"), url)
+        ids = {row["id"] for row in rows}
+        total = int(reply["total_count"]) if str(reply.get("total_count", "")).isdigit() else None
+        if ids and not ids - seen:
+            raise FetchError("Judge.me 重复返回同一批评论")
+        if not ids and total is None:
+            raise FetchError("Judge.me 未确认商品是否有评论")
+        if not ids and total is not None and placements < total:
+            raise FetchError("Judge.me 评论分页未返回正文")
+        yield rows
+        seen.update(ids)
+        placements += len(rows)
+        if total is not None and placements >= total:
+            return
+        if not rows or (total is None and len(rows) < page_size):
+            return
+        page_num += 1
+
+
 class StorefrontUnavailable(FetchError):
     """The storefront itself is rate-limited or has no review bodies."""
 
@@ -210,30 +240,9 @@ def _dtc_pages(listing):
     widget = soup.select_one(".jdgm-review-widget[data-id]")
     shop = re.search(r"""Shopify\.shop\s*=\s*["']([\w-]+\.myshopify\.com)["']""", html, re.I)
     if widget and shop:
-        # Embedded cards may be featured. Read the widget feed in newest order.
-        seen = set()
-        page_num = 1
         try:
-            while True:
-                params = urlencode(dict(shop_domain=shop[1], platform="shopify", product_id=widget["data-id"],
-                                        page=page_num, per_page=10, sort_by="most-recent"))
-                reply = fetch_json("https://api.judge.me/reviews/reviews_for_widget?" + params)
-                if not isinstance(reply, dict) or not isinstance(reply.get("html"), str):
-                    raise FetchError("Judge.me 评论接口未返回列表")
-                rows = _judge_cards(BeautifulSoup(reply["html"], "html.parser"), url)
-                yield rows
-                total = int(reply["total_count"]) if str(reply.get("total_count", "")).isdigit() else None
-                if total is not None and page_num * 10 >= total:
-                    return
-                if not rows and total:
-                    raise FetchError("Judge.me 评论分页未返回正文")
-                if not rows or (total is None and len(rows) < 10):
-                    return
-                ids = {row["id"] for row in rows}
-                if not ids - seen:
-                    raise FetchError("Judge.me 重复返回同一批评论")
-                seen.update(ids)
-                page_num += 1
+            yield from _widget_pages(shop[1], widget["data-id"], url)
+            return
         except (FetchError, ValueError):
             yield [dict(row, method="judgeme_embedded") for row in cards]
             raise
@@ -276,6 +285,34 @@ def _store_feed_pages(host):
         if len(cards) < 25:
             raise FetchError(f"Judge.me 店铺评论流第 {page} 页提前结束（共 {total} 条展示）")
         page += 1
+
+
+def _catalog_widget_reviews(host, brand, pending, records):
+    # Catalog identifies the product. Only the review provider supplies text.
+    if not brand.get("name") or not any("/products/" in item["url"] for item, _ in pending):
+        return pending
+    try:
+        products = shopify_products(host, brand["name"])
+    except (FetchError, ValueError, TypeError) as exc:
+        return [(item, f"{reason}；Shopify 商品目录：{exc}") for item, reason in pending]
+    remaining = []
+    for listing, reason in pending:
+        url = listing["url"]
+        identity = products.get(canonical_url(url))
+        if not identity:
+            remaining.append((listing, reason))
+            continue
+        try:
+            for rows in _widget_pages(*identity, url, page_size=25):
+                for row in rows:
+                    if canonical_url(row["url"]) != canonical_url(url):
+                        raise FetchError("评论组件返回了其他商品的网址")
+                    record = _record(brand["id"], listing, "dtc", row)
+                    if record:
+                        records[record["external_id"]] = record
+        except (FetchError, ValueError) as exc:
+            remaining.append((listing, f"{reason}；商品评论组件：{exc}"))
+    return remaining
 
 
 def _read_store_feed(conn, brand_id, host, listings, records):
@@ -419,6 +456,9 @@ def _collect(conn, brand, channel, source_id):
             failures.append(f"{listing.get('asin') or listing.get('url')}：{exc}")
     checkpoints = []
     for host, pending in store_retries.items():
+        pending = _catalog_widget_reviews(host, brand, pending, records)
+        if not pending:
+            continue
         try:
             checkpoint, missing, note = _read_store_feed(conn, brand_id, host, [item for item, _ in pending], records)
             checkpoints.append(checkpoint)
