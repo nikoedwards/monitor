@@ -59,6 +59,18 @@ export function ExecutiveSmartSummary({ brandId, range, marketBrandIds, preview 
   );
 }
 
+function MarketingEvidence({ sources }: { sources: { text: string; excerpt?: string; url?: string }[] }) {
+  return <details className="text-[12px] leading-relaxed" style={{ color: "var(--body)" }}>
+    <summary className="cursor-pointer w-fit">查看依据（{sources.length}）</summary>
+    <ul className="space-y-2 mt-2 pl-4 list-disc">
+      {sources.map((source, i) => <li key={i}>
+        {source.url ? <a className="underline underline-offset-2" href={source.url} target="_blank" rel="noreferrer">{source.text}</a> : source.text}
+        {source.excerpt && <p style={{ color: "var(--mute)" }}>{source.excerpt}</p>}
+      </li>)}
+    </ul>
+  </details>;
+}
+
 export function ExecutiveMarketingSummary({ brandId, range, preview }: { brandId?: string; range: TimeRange; preview?: ExecutiveSummaryResult }) {
   const summary = useMarketingOverviewSummary(brandId, range);
   const data = summary.data || preview;
@@ -81,31 +93,41 @@ export function ExecutiveMarketingSummary({ brandId, range, preview }: { brandId
       </div>
 
       <CurrentFinding generation={summary.generation} complete={summary.data?.mode === "ai" && !summary.data.summary_notice}
-        hasEvidence={!!summary.data?.findings?.length} />
+        hasEvidence={!!(summary.data?.findings?.length || summary.data?.strategies?.length)} />
       {summary.error && <p role="alert" className="text-[13px]" style={{ color: "var(--danger)" }}>{summary.error}</p>}
       {summary.data?.summary_notice && <p role="status" className="text-[13px]" style={{ color: "var(--mute)" }}>{summary.data.summary_notice}</p>}
-      {!!data?.findings?.length && (
+      {data && <section className="space-y-3">
+        <h3 className="text-[14px] font-semibold">品牌战略研判</h3>
+        {!!data.range?.previous_start && <p className="text-[12px]" style={{ color: "var(--mute)" }}>
+          历史参照 · {data.range.earlier_start && `${data.range.earlier_start} 至 ${data.range.earlier_end} ／ `}{data.range.previous_start} 至 {data.range.previous_end}
+        </p>}
+        {data.strategies?.length ? data.strategies.map(item => (
+          <article key={item.title} className="border-l-2 pl-4 space-y-2 text-[13px] leading-relaxed break-words" style={{ borderColor: "var(--accent)" }}>
+            <h4 className="text-[16px] font-semibold" style={{ color: "var(--ink)" }}>{item.title}</h4>
+            <p><b className="mr-2">内容变化</b>{item.change}</p>
+            <p><b className="mr-2">战略含义</b>{item.hypothesis}</p>
+            <p style={{ color: "var(--body)" }}><b className="mr-2">其他解释</b>{item.alternative}</p>
+            <p style={{ color: "var(--body)" }}><b className="mr-2">下期验证</b>{item.check}</p>
+            <MarketingEvidence sources={item.evidence} />
+          </article>
+        )) : <p className="text-[13px]" style={{ color: "var(--mute)" }}>
+          {pending ? "正在比对历史内容…" : "现有跨期内容尚不足以形成品牌战略判断。"}
+        </p>}
+      </section>}
+      {!!data?.findings?.length && (<section className="space-y-2">
+        <h3 className="text-[14px] font-semibold">本期事实观察</h3>
         <ol>
           {data.findings.map((item) => (
             <li key={item.title} className="border-t first:border-t-0 py-3 first:pt-0 last:pb-0 space-y-1.5 break-words" style={{ borderColor: "var(--hairline)" }}>
-              <h3 className="text-[15px] font-semibold" style={{ color: "var(--ink)" }}>{item.title}</h3>
-              <ul className="space-y-1 text-[12px] leading-relaxed" style={{ color: "var(--body)" }}>
-                {item.evidence.map((source, i) => (
-                  <li key={i}>
-                    {source.url
-                      ? <a className="underline underline-offset-2" href={source.url} target="_blank" rel="noreferrer">{source.text}</a>
-                      : source.text}
-                    {source.excerpt && <details style={{ color: "var(--mute)" }}><summary className="cursor-pointer">查看摘录</summary>{source.excerpt}</details>}
-                  </li>
-                ))}
-              </ul>
-              {item.hypothesis && <p className="text-[13px] leading-relaxed"><b className="mr-2">战略推测</b>{item.hypothesis}</p>}
+              <h4 className="text-[15px] font-semibold" style={{ color: "var(--ink)" }}>{item.title}</h4>
+              {item.hypothesis && <p className="text-[13px] leading-relaxed"><b className="mr-2">可能原因</b>{item.hypothesis}</p>}
               {item.check && <p className="text-[13px] leading-relaxed" style={{ color: "var(--body)" }}><b className="mr-2">验证线索</b>{item.check}</p>}
+              <MarketingEvidence sources={item.evidence} />
             </li>
           ))}
-        </ol>
+        </ol></section>
       )}
-      {data && !data.findings?.length && <p className="text-[13px]" style={{ color: "var(--mute)" }}>{data.summary}</p>}
+      {data && !data.findings?.length && !data.strategies?.length && data.summary_notice && <p className="text-[13px]" style={{ color: "var(--mute)" }}>{data.summary}</p>}
     </div>
   );
 }

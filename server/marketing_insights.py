@@ -2,11 +2,43 @@
 from __future__ import annotations
 
 from collections import Counter
+import re
 from urllib.parse import urlsplit
 
 
 LABELS = {"media": "媒体", "creators": "达人", "community": "社群", "social": "官方社交", "ads": "广告"}
 EMPTY = "本期证据不足，暂无可确认的营销洞察。"
+
+# A conservative, reproducible comparison of the brand's own copy. Other
+# languages and themes remain available to the model through original samples.
+OWNED_THEMES = {
+    "offer": ("价格优惠", re.compile(r"黑五|折扣|优惠|促销|セール|할인|\b(?:black friday|cyber monday|discount|coupon|promo code)\b|\d+\s*%\s*off\b", re.I),
+              "品牌可能把促成近期购买放在了更靠前的位置", "观察活动结束后，后续帖子是否仍以折扣或优惠码引导购买"),
+    "launch": ("新品发布", re.compile(r"新品|首发|预售|予約開始|사전예약|\b(?:pre[ -]?order|introducing|now launching|new product)\b", re.I),
+               "品牌可能在把官方渠道的传播重点转向新品认知", "核对后续内容是否继续解释同一新品的用途，以及媒体或达人是否开始独立评测"),
+    "workflow": ("使用教程", re.compile(r"教程|操作演示|使用指南|使い方|사용법|\b(?:how to|tutorial|walkthrough|step.by.step)\b", re.I),
+                 "品牌可能在把传播重点转向教会用户如何使用产品", "核对后续教程是否持续覆盖不同使用场景，并观察社群里是否出现对应的使用反馈"),
+}
+
+
+def owned_copy_profiles(records: list[dict]) -> dict:
+    """Count distinct nonempty copy on each official platform, within one period."""
+    platforms = {}
+    for record in records:
+        platform = str(record.get("platform") or "").strip().casefold()
+        copy = " ".join(f"{record.get('title') or ''} {record.get('body') or ''}".casefold().split())
+        if platform and copy:
+            platforms.setdefault(platform, {}).setdefault(copy, record)
+    profiles = {}
+    for platform, copies in platforms.items():
+        if len(copies) < 5:
+            continue
+        themes = {}
+        for key, (_, pattern, _, _) in OWNED_THEMES.items():
+            matched = [record for copy, record in copies.items() if pattern.search(copy)]
+            themes[key] = {"count": len(matched), "example": next(iter(content_examples(matched[:1])), {})}
+        profiles[platform] = {"total": len(copies), "themes": themes}
+    return profiles
 
 
 def creator_content_case(row, sources: dict) -> dict | None:
@@ -58,9 +90,11 @@ def creator_data_analysis(records: list[dict]) -> dict:
 
 
 def content_examples(records: list[dict]) -> list[dict]:
-    """Take a few recent records from distinct sources before repeating a source."""
+    """Sample across the dated records, preferring distinct sources."""
     seen, examples, remainder = set(), [], []
-    for record in records:
+    anchors = [0, len(records) // 2, len(records) - 1] if records else []
+    for index in dict.fromkeys([*anchors, *range(len(records))]):
+        record = records[index]
         title = " ".join(str(record.get("title") or record.get("body") or "").split())[:140]
         if not title:
             continue
@@ -109,9 +143,9 @@ def period_facts(channel: str, module: dict) -> str:
     return f"收录 {n} 条内容，有互动数的 {module['measured_posts']} 条合计 {module['total_engagement']} 次互动，其中单条最高 {module['peak_engagement']} 次。"
 
 
-def marketing_evidence(current: dict, previous: dict, window: dict) -> dict:
+def marketing_evidence(current: dict, previous: dict, window: dict, earlier: dict | None = None) -> dict:
     evidence = {}
-    periods = (("current", "本期", current), ("previous", "上期", previous))
+    periods = (("current", "本期", current), ("previous", "上期", previous), ("earlier", "再上一期", earlier or {}))
     for period, label, modules in periods:
         for channel, module in modules.items():
             fact = period_facts(channel, module)
@@ -121,7 +155,7 @@ def marketing_evidence(current: dict, previous: dict, window: dict) -> dict:
             if module.get("total") == 1000:
                 fact = "达到读取上限，仅计最近 1000 条。" + fact
             latest = (module.get("last_data_at") or "")[:10]
-            end = window.get("end" if period == "current" else "previous_end", "")
+            end = window.get("end" if period == "current" else f"{period}_end", "")
             if channel != "ads" and latest and latest < end:
                 fact += f"末条记录日期为 {latest}。"
             evidence[ref] = {"text": f"{label}{LABELS[channel]} · {fact}"}
@@ -131,6 +165,43 @@ def marketing_evidence(current: dict, previous: dict, window: dict) -> dict:
             for i, example in enumerate(module.get("examples", []), start=1):
                 evidence[f"{ref}.{i}"] = {**example, "text": f"{label}{LABELS[channel]} · {example['text']}"}
     return {"range": window, "evidence": evidence}
+
+
+def owned_strategy(current: dict, previous: dict, earlier: dict, research: dict) -> list[dict]:
+    """Surface the strongest like-for-like copy shift, including its denominator."""
+    periods = [modules.get("social", {}) for modules in (current, previous, earlier)]
+    profiles = [m.get("copy_profiles", {}) if m.get("total", 0) < 1000 else {} for m in periods]
+    candidates = []
+    for platform in sorted(profiles[0].keys() & profiles[1].keys()):
+        for theme in OWNED_THEMES:
+            now, last = (p[platform] for p in profiles[:2])
+            hits = now["themes"][theme]["count"]
+            gain = hits / now["total"] - last["themes"][theme]["count"] / last["total"]
+            if hits >= 3 and gain >= 0.25:
+                candidates.append((gain, hits, platform, theme))
+    if not candidates:
+        return []
+    _, _, platform, theme = max(candidates)
+    label, _, meaning, check = OWNED_THEMES[theme]
+    refs, trajectory = [], []
+    for period, name, group in zip(("earlier", "previous", "current"), ("再上一期", "上期", "本期"), reversed(profiles)):
+        if platform not in group:
+            continue
+        profile = group[platform]
+        count = profile["themes"][theme]["count"]
+        start = research["range"].get("start" if period == "current" else f"{period}_start", "")
+        end = research["range"].get("end" if period == "current" else f"{period}_end", "")
+        sample = profile["themes"][theme]["example"]
+        ref = f"{period}.social.{theme}"
+        text = f"{name} {start} 至 {end} · 官方 {platform} 去重文案 {profile['total']} 条，{count} 条命中{label}关键词。"
+        if sample:
+            text += f" 例：{sample['text']}"
+        research["evidence"][ref] = {**sample, "text": text}
+        refs.append(ref)
+        trajectory.append(f"{name} {count}/{profile['total']}")
+    return [{"title": f"官方 {platform} 本期更常谈及{label}", "change": "同平台去重文案中，含相关关键词的条数占比为" + "，".join(trajectory) + "。",
+             "hypothesis": meaning + "。", "alternative": "短期活动排期或采集到的账号组合变化，也可能造成这一差异。",
+             "check": check + "。", "evidence_ids": refs}]
 
 
 def rule_findings(current: dict, previous: dict) -> list[dict]:
@@ -210,5 +281,31 @@ def grounded_findings(rows: list, evidence: dict) -> list[dict]:
         result.append({"title": title, "hypothesis": hypothesis, "check": check,
                        "evidence": [evidence[r] for r in dict.fromkeys(refs)]})
         if len(result) == 3:
+            break
+    return result
+
+
+def grounded_strategies(rows: list, evidence: dict) -> list[dict]:
+    result, seen_titles, seen_refs = [], set(), set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        fields = ("title", "change", "hypothesis", "alternative", "check")
+        if not all(isinstance(row.get(k), str) and row[k].strip() for k in fields):
+            continue
+        refs = row.get("evidence_ids")
+        if not isinstance(refs, list) or not 2 <= len(refs) <= 6 or any(not isinstance(r, str) or r not in evidence for r in refs):
+            continue
+        # Require a content example or a copy profile from both sides of the comparison.
+        periods = {r.split(".")[0] for r in refs if len(r.split(".")) >= 3}
+        if "current" not in periods or not periods.intersection({"previous", "earlier"}):
+            continue
+        card = {k: row[k].strip() for k in fields}
+        if card["title"] in seen_titles or frozenset(refs) in seen_refs:
+            continue
+        seen_titles.add(card["title"])
+        seen_refs.add(frozenset(refs))
+        result.append({**card, "evidence": [evidence[r] for r in dict.fromkeys(refs)]})
+        if len(result) == 2:
             break
     return result
