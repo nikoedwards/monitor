@@ -212,6 +212,7 @@ export interface Source {
 }
 
 export interface SalesMetric {
+  field_notes?: Partial<Record<"price" | "category_rank" | "subcategory_rank", string>>;
   id: string;
   brand_id: string;
   product_id?: string;

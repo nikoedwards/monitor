@@ -5,6 +5,7 @@ from server.connectors.sales.amazon import (
     ScrapeAmazonProvider,
     _BROWSER_HEADERS,
     _extract_price,
+    _extract_rank_levels,
     _strip_html,
 )
 
@@ -25,6 +26,19 @@ class AmazonSalesParserTests(unittest.TestCase):
     def test_json_ld_price_fallback(self):
         html = '<script type="application/ld+json">{"offers":{"price":"18.50"}}</script>'
         self.assertEqual(_extract_price(html), 18.5)
+
+    def test_long_buy_box_reads_offer_and_skips_list_price(self):
+        html = ('<div id="corePrice_feature_div">' + ' ' * 3000
+                + '<span class="a-price a-text-price"><span class="a-offscreen">$199</span></span>'
+                + '<span class="a-price"><span class="a-offscreen">$129.99</span></span></div>')
+        self.assertEqual(_extract_price(html), 129.99)
+        self.assertIsNone(_extract_price('<div id="corePrice_feature_div"></div>'
+                                         '<span class="a-offscreen">$9.99</span>'))
+
+    def test_html_can_complete_a_partial_visible_rank(self):
+        result = _extract_rank_levels("Best Sellers Rank: #100 in Electronics",
+                                      "<div>Best Sellers Rank: #100 in Electronics #7 in Recorders</div>")
+        self.assertEqual((result["category_rank"], result["subcategory_rank"]), (100, 7))
 
     def test_strip_product_title_markup(self):
         self.assertEqual(_strip_html(" Plaud <b>NotePin</b> &amp; Case "), "Plaud NotePin & Case")

@@ -38,7 +38,7 @@ class SalesSummaryTests(unittest.TestCase):
         self.conn.execute("INSERT INTO links VALUES ('link','b1',NULL,'sales','amazon','active')")
         self.conn.execute("INSERT INTO sales_listings VALUES ('l1','b1',NULL,1,'active')")
 
-        result = sales_summary(brand_id="b1", days=30, conn=self.conn)
+        result = sales_summary(brand_id="b1", days=30, end_date="2026-09-19", conn=self.conn)
 
         self.assertEqual(0, result["total_revenue"])
         self.assertEqual(1, result["global_metrics"]["listing_count"])
@@ -71,7 +71,7 @@ class SalesSummaryTests(unittest.TestCase):
         ]
         self.conn.executemany("INSERT INTO sales_metrics VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
-        result = sales_summary(brand_id="b1", days=30, conn=self.conn)
+        result = sales_summary(brand_id="b1", days=30, end_date="2026-09-19", conn=self.conn)
 
         self.assertEqual(20, result["global_metrics"]["rank_change"])
         self.assertAlmostEqual(0.2, result["global_metrics"]["rating_change"])

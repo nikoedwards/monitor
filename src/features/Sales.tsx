@@ -9,6 +9,8 @@ import { useTimeRange } from "../lib/timeRange";
 import type { Product, SalesListing } from "../lib/api";
 import { CHANNEL_LABEL, fmtDate, fmtNum } from "../lib/format";
 
+const OTHER_PRODUCT_ID = "__other__";
+
 const CHANNELS = [
   { value: "all", label: "全部渠道" },
   { value: "amazon", label: "Amazon" },
@@ -23,6 +25,7 @@ export default function Sales() {
   const [channel, setChannel] = useState("all");
   const [productId, setProductId] = useState("");
   const [entryOpen, setEntryOpen] = useState(false);
+  const [sort, setSort] = useState<ListingSort | null>(null);
   const [detailId, setDetailId] = useState<string | undefined>();
 
   const [range] = useTimeRange();
@@ -73,6 +76,7 @@ export default function Sales() {
           <span className="text-[13px]" style={{ color: "var(--mute)" }}>按产品筛选</span>
           <Select value={productId} onChange={(e) => setProductId(e.target.value)}>
             <option value="">全部产品</option>
+            <option value={OTHER_PRODUCT_ID}>其他</option>
             {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </Select>
         </div>
@@ -87,7 +91,7 @@ export default function Sales() {
           onEntry={() => setEntryOpen(true)}
         />
       ) : (
-        <ChannelView brandId={brandId!} channel={channel} setChannel={setChannel} productId={productId} products={products} onDetail={setDetailId} />
+        <ChannelView sort={sort} setSort={setSort} brandId={brandId!} channel={channel} setChannel={setChannel} productId={productId} products={products} onDetail={setDetailId} />
       )}
 
       <EntryModal open={entryOpen} onClose={() => setEntryOpen(false)} brandId={brandId!} products={products} />
@@ -439,8 +443,8 @@ function ManualPointsCard({ brandId, productId }: { brandId: string; productId: 
 
 // -------------------------------------------------------------------- channel
 function ChannelView({
-  brandId, channel, setChannel, productId, products, onDetail,
-}: {
+  brandId, channel, setChannel, productId, products, onDetail, sort, setSort,
+}: SortProps & {
   brandId: string; channel: string; setChannel: (v: string) => void; productId: string; products: Product[]; onDetail: (id: string) => void;
 }) {
   const { data: listings = [], isLoading, isError, error, refetch } = useSalesListings(brandId, channel, productId || undefined);
@@ -491,29 +495,86 @@ function ChannelView({
           hint={error instanceof Error ? error.message : "请稍后重试。"}
           action={<Button onClick={() => refetch()}>重新加载</Button>}
         />
-      ) : <ListingTable listings={listings} products={products} onDetail={onDetail} />}
+      ) : <ListingTable sort={sort} setSort={setSort} listings={listings} products={products} onDetail={onDetail} />}
     </Card>
   );
 }
 
-function ListingTable({ listings, products, onDetail }: { listings: SalesListing[]; products: Product[]; onDetail: (id: string) => void }) {
+type ListingColumn = {
+  title: string;
+  first: "ascending" | "descending";
+  value: (row: SalesListing, names: Map<string, string>) => string | number | null | undefined;
+};
+
+const listingColumns: ListingColumn[] = [
+  { title: "商品", first: "ascending", value: l => l.title || l.asin || l.url },
+  { title: "渠道", first: "ascending", value: l => CHANNEL_LABEL[l.channel] || l.channel },
+  { title: "价格", first: "descending", value: l => l.latest?.price },
+  { title: "大类排名", first: "ascending", value: l => displayCategoryRank(l.latest) },
+  { title: "小类排名", first: "ascending", value: l => displaySubcategoryRank(l.latest) },
+  { title: "评分", first: "descending", value: l => l.latest?.rating },
+  { title: "评论", first: "descending", value: l => l.latest?.review_count },
+  { title: "销量(估)", first: "descending", value: l => l.latest?.units_est },
+  { title: "销售额(估)", first: "descending", value: l => l.latest?.revenue_est },
+  { title: "变更", first: "descending", value: l => l.latest?.changes?.length || (l.has_change ? 0 : null) },
+  { title: "映射产品", first: "ascending", value: (l, names) => l.product_id ? names.get(l.product_id) : null },
+  { title: "监控", first: "descending", value: l => Number(l.monitor) },
+];
+
+const listingCollator = new Intl.Collator("zh-CN", { numeric: true });
+type ListingSort = { column: ListingColumn; direction: "ascending" | "descending" };
+
+type SortProps = { sort: ListingSort | null; setSort: React.Dispatch<React.SetStateAction<ListingSort | null>> };
+
+function ListingTable({ listings, products, onDetail, sort, setSort }: SortProps & { listings: SalesListing[]; products: Product[]; onDetail: (id: string) => void }) {
   const { update, remove } = useListingMutations();
   if (!listings.length) {
     return <EmptyState title="暂无 Listing" hint="在品牌管理为该渠道配置店铺/单品链接，保存后会自动展开。" />;
   }
+  const names = new Map(products.map(p => [p.id, p.name]));
+  names.set(OTHER_PRODUCT_ID, "其他");
+  const rows = sort ? [...listings].sort((left, right) => {
+    const a = sort.column.value(left, names);
+    const b = sort.column.value(right, names);
+    if (a == null || b == null) return Number(a == null) - Number(b == null);
+    const order = typeof a === "number" && typeof b === "number"
+      ? a - b : listingCollator.compare(String(a), String(b));
+    return sort.direction === "ascending" ? order : -order;
+  }) : listings;
+
+  function changeSort(column: ListingColumn) {
+    setSort(previous => ({
+      column,
+      direction: previous?.column === column
+        ? (previous.direction === "ascending" ? "descending" : "ascending")
+        : column.first,
+    }));
+  }
+
   return (
     <div className="overflow-x-auto">
+      {update.isError && <p role="alert">保存失败：{update.error.message}</p>}
       <table className="w-full text-[13px]">
         <thead>
           <tr style={{ color: "var(--mute)", borderBottom: "1px solid var(--hairline)" }}>
-            {["商品", "渠道", "价格", "大类排名", "小类排名", "评分", "评论", "销量(估)", "销售额(估)", "变更", "映射产品", "监控", ""].map((h) => (
-              <th key={h} className="text-left font-medium py-2 px-2 whitespace-nowrap">{h}</th>
-            ))}
+            {listingColumns.map(column => {
+              const direction = sort?.column === column ? sort.direction : undefined;
+              return (
+                <th key={column.title} scope="col" aria-sort={direction} className="text-left font-medium py-2 px-2 whitespace-nowrap">
+                  <button type="button" onClick={() => changeSort(column)} className="cursor-pointer hover:underline">
+                    {column.title} <span aria-hidden="true">{direction === "ascending" ? "↑" : direction === "descending" ? "↓" : "↕"}</span>
+                  </button>
+                </th>
+              );
+            })}
+            <th scope="col"><span className="sr-only">操作</span></th>
           </tr>
         </thead>
         <tbody>
-          {listings.map((l) => {
+          {rows.map((l) => {
             const m = l.latest;
+            const categoryRank = displayCategoryRank(m);
+            const subcategoryRank = displaySubcategoryRank(m);
             const changedToday = (m?.changes?.length || 0) > 0;
             return (
               <tr key={l.id} style={{ borderBottom: "1px solid var(--hairline)", color: "var(--body)" }}>
@@ -524,14 +585,14 @@ function ListingTable({ listings, products, onDetail }: { listings: SalesListing
                       <button onClick={() => onDetail(l.id)} className="text-left text-[13px] font-medium truncate block w-full cursor-pointer hover:underline" style={{ color: "var(--ink)" }}>
                         {l.title || l.asin || l.url || "(未抓取标题)"}
                       </button>
-                      <div className="text-[11px] truncate" style={{ color: "var(--mute)" }}>{l.asin || l.sku || ""} {l.last_status && l.last_status !== "ok" ? `· ${l.last_status}` : ""}</div>
+                      <div title={l.last_error || undefined} className="text-[11px] truncate" style={{ color: "var(--mute)" }}>{l.asin || l.sku || ""} {l.last_status && l.last_status !== "ok" ? `· ${l.last_status}` : ""}</div>
                     </div>
                   </div>
                 </td>
                 <td className="py-2 px-2 whitespace-nowrap">{CHANNEL_LABEL[l.channel] || l.channel}</td>
-                <td className="py-2 px-2 tabular-nums whitespace-nowrap">{m?.price != null ? `${m.currency || ""} ${m.price}` : "—"}</td>
-                <td className="py-2 px-2 tabular-nums">{displayCategoryRank(m) != null ? `#${fmtNum(displayCategoryRank(m))}` : "—"}</td>
-                <td className="py-2 px-2 tabular-nums">{displaySubcategoryRank(m) != null ? `#${fmtNum(displaySubcategoryRank(m))}` : "—"}</td>
+                <td title={m?.price == null ? m?.field_notes?.price : undefined} className="py-2 px-2 tabular-nums whitespace-nowrap">{m?.price != null ? `${m.currency || ""} ${m.price}` : m?.in_stock === false ? "缺货" : "—"}</td>
+                <td title={categoryRank == null ? m?.field_notes?.category_rank : m?.category_name} className="py-2 px-2 tabular-nums">{categoryRank != null ? `#${categoryRank.toLocaleString("zh-CN")}` : l.channel === "dtc" ? "不适用" : "—"}</td>
+                <td title={subcategoryRank == null ? m?.field_notes?.subcategory_rank : m?.subcategory_name} className="py-2 px-2 tabular-nums">{subcategoryRank != null ? `#${subcategoryRank.toLocaleString("zh-CN")}` : l.channel === "dtc" ? "不适用" : "—"}</td>
                 <td className="py-2 px-2 tabular-nums">{m?.rating ?? "—"}</td>
                 <td className="py-2 px-2 tabular-nums">{fmtNum(m?.review_count)}</td>
                 <td className="py-2 px-2 tabular-nums">{m?.units_est != null ? fmtNum(m.units_est) : "—"}</td>
@@ -540,6 +601,7 @@ function ListingTable({ listings, products, onDetail }: { listings: SalesListing
                 <td className="py-2 px-2">
                   <Select value={l.product_id || ""} onChange={(e) => update.mutate({ id: l.id, product_id: e.target.value || null })} className="max-w-[140px]">
                     <option value="">未映射</option>
+                    <option value={OTHER_PRODUCT_ID}>其他</option>
                     {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                   </Select>
                 </td>
@@ -680,6 +742,7 @@ function EntryModal({ open, onClose, brandId, products }: { open: boolean; onClo
           <Field label="产品(可选)">
             <Select value={form.product_id || ""} onChange={(e) => set("product_id", e.target.value || undefined)} className="w-full">
               <option value="">未映射</option>
+              <option value={OTHER_PRODUCT_ID}>其他</option>
               {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </Select>
           </Field>

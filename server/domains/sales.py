@@ -8,7 +8,7 @@ from collections import defaultdict
 from fastapi import APIRouter, Depends, HTTPException
 
 from .. import ai
-from ..connectors.sales.base import canonicalize_metric_changes, metric_rank_value
+from ..connectors.sales.base import OTHER_PRODUCT_ID, canonicalize_metric_changes, metric_rank_value, sales_write
 from ..connectors.sales.runner import run_sales_collection
 from ..schemas import SalesListingUpdate, SalesMetricIn
 from ..util import new_id, today, utc_now
@@ -35,6 +35,7 @@ def metric_to_dict(row: sqlite3.Row) -> dict:
     for key in ("estimate_method", "estimate_confidence", "estimate_period_days"):
         if item.get(key) is None and raw.get(key) is not None:
             item[key] = raw[key]
+    item["field_notes"] = raw.get("field_notes") or {}
     item["estimate_basis"] = raw.get("estimate_basis") if isinstance(raw.get("estimate_basis"), dict) else None
     item["in_stock"] = bool(item["in_stock"]) if item.get("in_stock") is not None else None
     item["changes"] = json.loads(item.pop("changes_json", None) or "[]")
@@ -214,21 +215,22 @@ def list_listings(
 
 @router.put("/listings/{listing_id}")
 def update_listing(listing_id: str, payload: SalesListingUpdate, conn: sqlite3.Connection = Depends(get_conn)):
-    existing = conn.execute("SELECT * FROM sales_listings WHERE id = ?", (listing_id,)).fetchone()
-    if not existing:
-        raise HTTPException(status_code=404, detail="Listing not found")
-    data = payload.model_dump(exclude_unset=True)
-    monitor = int(data["monitor"]) if "monitor" in data else existing["monitor"]
-    status = data.get("status", existing["status"])
-    product_id = (data["product_id"] or None) if "product_id" in data else existing["product_id"]
-    conn.execute(
-        "UPDATE sales_listings SET monitor = ?, status = ?, product_id = ?, updated_at = ? WHERE id = ?",
-        (monitor, status, product_id, utc_now(), listing_id),
-    )
-    # Keep historical metric rows aligned to the listing's product mapping.
-    if "product_id" in data:
-        conn.execute("UPDATE sales_metrics SET product_id = ? WHERE link_id = ?", (product_id, listing_id))
-    return listing_to_dict(conn, conn.execute("SELECT * FROM sales_listings WHERE id = ?", (listing_id,)).fetchone())
+    with sales_write(conn):
+        existing = conn.execute("SELECT * FROM sales_listings WHERE id = ?", (listing_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Listing not found")
+        data = payload.model_dump(exclude_unset=True)
+        monitor = int(data["monitor"]) if "monitor" in data else existing["monitor"]
+        status = data.get("status", existing["status"])
+        product_id = (data["product_id"] or None) if "product_id" in data else existing["product_id"]
+        conn.execute(
+            "UPDATE sales_listings SET monitor = ?, status = ?, product_id = ?, updated_at = ? WHERE id = ?",
+            (monitor, status, product_id, utc_now(), listing_id),
+        )
+        # Keep historical metric rows aligned to the listing's product mapping.
+        if "product_id" in data:
+            conn.execute("UPDATE sales_metrics SET product_id = ? WHERE link_id = ?", (product_id, listing_id))
+        return listing_to_dict(conn, conn.execute("SELECT * FROM sales_listings WHERE id = ?", (listing_id,)).fetchone())
 
 
 @router.post("/listings/automap")
@@ -257,6 +259,11 @@ def automap_listings(
         params.append(channel)
     if only_unmapped:
         clauses.append("product_id IS NULL")
+    else:
+        clauses.append("(product_id IS NULL OR product_id != ?)")
+        params.append(OTHER_PRODUCT_ID)
+    products.append({"id": OTHER_PRODUCT_ID, "name": "其他", "sku": "",
+                     "category": "单独出售的订阅或服务，即使关联具体硬件也归此类。硬件套餐或归属不明时请勿据此归类。"})
     where = " AND ".join(clauses)
     listings = [
         dict(r)
@@ -285,8 +292,8 @@ def automap_listings(
                 continue
             updated = conn.execute(
                 "UPDATE sales_listings SET product_id = ?, updated_at = ? WHERE id = ? AND brand_id = ? "
-                "AND (? = 0 OR product_id IS NULL)",
-                (r["product_id"], updated_at, r["listing_id"], brand_id, only_unmapped),
+                "AND (product_id IS NULL OR product_id != ?) AND (? = 0 OR product_id IS NULL)",
+                (r["product_id"], updated_at, r["listing_id"], brand_id, OTHER_PRODUCT_ID, only_unmapped),
             )
             if not updated.rowcount:
                 r.update(applied=False, product_id=None, reason="生成期间商品已被映射或移除。")
@@ -430,7 +437,7 @@ def sales_changes(
             "listing_title": row["listing_title"] or metric.get("title") or metric.get("asin") or row["listing_asin"],
             "asin": metric.get("asin") or row["listing_asin"],
             "product_id": metric.get("product_id"),
-            "product_name": row["product_name"],
+            "product_name": "其他" if row["product_id"] == OTHER_PRODUCT_ID else row["product_name"],
             "channel": metric.get("channel"),
             "platform": metric.get("platform"),
             "change_score": metric.get("change_score") or 0,
@@ -473,7 +480,7 @@ def sales_changes(
             "listing_title": row["title"] or row["asin"],
             "asin": row["asin"],
             "product_id": row["product_id"],
-            "product_name": row["product_name"],
+            "product_name": "其他" if row["product_id"] == OTHER_PRODUCT_ID else row["product_name"],
             "channel": row["channel"],
             "platform": row["platform"],
             "change_score": 0,
@@ -824,7 +831,7 @@ def sales_summary(
         bucket["units_points"] = sum(m.get("units_est") is not None for m in product_metrics)
 
     # Resolve product names for the by-product view.
-    names = {}
+    names = {OTHER_PRODUCT_ID: "其他"}
     if brand_id:
         for p in conn.execute("SELECT id, name FROM products WHERE brand_id = ?", (brand_id,)).fetchall():
             names[p["id"]] = p["name"]
