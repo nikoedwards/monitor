@@ -898,6 +898,8 @@ def init_db() -> None:
         _repair_linkedin_people(conn)
         from .instagram_accounts import seed_plaud_accounts
         seed_plaud_accounts(conn)
+        from .connectors.hiring.ashby import seed_pocket_careers
+        seed_pocket_careers(conn)
         from .brand_sources import reconcile_marketing_sources
         reconcile_marketing_sources(conn)
         from .brand_sources import review_legacy_ads

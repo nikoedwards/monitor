@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { CurrentFinding } from "../components/CurrentFinding";
-import { useParams } from "react-router-dom";
+import { Link as RouterLink, useParams } from "react-router-dom";
 import { TrendChart, Bars, SimpleLine } from "../components/charts";
 import { HiringOrgRadar } from "../components/HiringOrgRadar";
 import { AsyncProgress, Badge, Button, Card, EmptyState, Field, Input, Modal, SectionTitle, SegmentGroup, Select, Spinner, StatCard, Textarea } from "../components/ui";
@@ -22,12 +22,14 @@ import {
   usePostingHistory,
   usePostingMutations,
   useSettings,
+  useWebMonitors,
 } from "../lib/hooks";
 import { useTimeRange } from "../lib/timeRange";
 import type { HiringWindowPosting, JobPosting, Link, LinkedInEmployee, LinkedInEmployeeImportResult } from "../lib/api";
 import { fmtDate, fmtDateTime, fmtNum } from "../lib/format";
 
 const PLATFORM_LABEL: Record<string, string> = {
+  ashby: "官网招聘页",
   boss: "Boss 直聘",
   linkedin: "LinkedIn 职位",
   linkedin_people: "LinkedIn 企业员工",
@@ -37,6 +39,7 @@ const PLATFORM_FILTERS = [
   { value: "all", label: "全部平台" },
   { value: "boss", label: "Boss 直聘" },
   { value: "linkedin", label: "LinkedIn" },
+  { value: "ashby", label: "官网招聘页" },
 ];
 
 const STATUS_FILTERS = [
@@ -55,6 +58,9 @@ export default function Hiring() {
   const [range] = useTimeRange();
   const { data: summary, isLoading } = useHiringSummary(brandId, platform, range);
   const sync = useHiringSync();
+  const { data: sources = [] } = useLinks(brandId, "hiring");
+  const careerUrls = sources.filter(source => source.platform === "ashby").map(source => source.url?.replace(/\/+$/, ""));
+  const { data: monitors = [] } = useWebMonitors(careerUrls.length ? brandId : undefined);
 
   return (
     <div className="space-y-6">
@@ -65,7 +71,7 @@ export default function Hiring() {
         action={
           <div className="flex flex-wrap items-center gap-2">
             <TimeRangePicker />
-            <Button onClick={() => brandId && sync.mutate({ brandId })} disabled={sync.isPending}>{sync.isPending ? "同步中…" : "立即同步 LinkedIn"}</Button>
+            <Button onClick={() => brandId && sync.mutate({ brandId })} disabled={sync.isPending}>{sync.isPending ? "同步中…" : careerUrls.length ? "立即同步招聘源" : "立即同步 LinkedIn"}</Button>
             <Button variant="primary" onClick={() => setSourceOpen(true)}>+ 配置采集源</Button>
           </div>
         }
@@ -78,6 +84,13 @@ export default function Hiring() {
         <StatCard label="平均在招天数" value={summary?.avg_open_days != null ? `${summary.avg_open_days}天` : "—"} />
       </div>
 
+      {monitors.filter(m => careerUrls.includes(m.url.replace(/\/+$/, ""))).map(m => (
+        <Card key={m.id}>
+          <SectionTitle title={m.name} subtitle={m.last_error || (m.last_snapshot_at ? `最近快照 · ${fmtDateTime(m.last_snapshot_at)}` : "等待首次页面快照")}
+            action={<RouterLink to={`/brand/${brandId}/web?monitor=${m.id}`} className="text-[13px]" style={{ color: "var(--accent)" }}>查看页面变更</RouterLink>} />
+          <a href={m.url} target="_blank" rel="noreferrer" className="text-[13px]" style={{ color: "var(--body)" }}>{m.url}</a>
+        </Card>
+      ))}
       <SegmentGroup
         value={tab}
         options={[{ value: "jobs", label: "职位与 JD" }, { value: "people", label: "重点人员" }]}

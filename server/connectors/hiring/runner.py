@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 
 from ...util import canonical_url, clean_text, new_id, today, utc_now
 from . import pick_people_provider, pick_provider
+from .ashby import listed_jobs
 from .linkedin import LinkedInPeopleProvider, PeopleAccessBlocked
 from .public_people import public_capture
 from .people_evidence import page_chrome, post_source
@@ -135,14 +136,29 @@ def _record_snapshot(conn: sqlite3.Connection, posting: dict, snap: JobSnapshot)
     config = json.loads(posting.get("config_json") or "{}")
     old_fp = config.get("fingerprint") or {}
     new_fp = snap.fingerprint_fields()
+    if posting.get("platform") == "ashby":
+        new_fp.pop("jd_len")
+        new_fp["jd_hash"] = _jd_hash(snap.jd_text)
+        new_fp["apply_url"] = snap.raw.get("apply_url", "")
 
     changes: list[dict] = []
     change_score = 0.0
     if old_fp:
         changes = _diff_fingerprint(old_fp, new_fp)
+        for change in changes:
+            if change["field"] == "jd_hash":
+                change.update(field="JD 正文", **{"from": posting.get("jd_text"), "to": snap.jd_text})
         change_score = round(len(changes) / max(1, len(new_fp)), 4)
 
     status = "closed" if snap.is_open is False else "open"
+    daily_changes = changes
+    if posting.get("platform") == "ashby":
+        previous = conn.execute("SELECT changes_json, change_score FROM job_snapshots WHERE posting_id=? AND snapshot_date=?",
+                                (posting["id"], day)).fetchone()
+        if previous:
+            daily_changes = json.loads(previous["changes_json"] or "[]")
+            daily_changes.extend(change for change in changes if change not in daily_changes)
+            change_score = max(change_score, previous["change_score"] or 0)
     conn.execute(
         "DELETE FROM job_snapshots WHERE posting_id = ? AND snapshot_date = ?",
         (posting["id"], day),
@@ -160,7 +176,7 @@ def _record_snapshot(conn: sqlite3.Connection, posting: dict, snap: JobSnapshot)
             None if snap.is_open is None else int(snap.is_open),
             clean_text(snap.title) or posting.get("title"), clean_text(snap.department),
             clean_text(snap.city), snap.posted_at or None, snap.refreshed_at or None,
-            snap.applicant_signal, change_score, json.dumps(changes, ensure_ascii=False),
+            snap.applicant_signal, change_score, json.dumps(daily_changes, ensure_ascii=False),
             json.dumps(snap.raw, ensure_ascii=False), now,
         ),
     )
@@ -496,11 +512,12 @@ def run_hiring_collection(conn: sqlite3.Connection, brand: dict, link_id: str | 
             continue
         platform = _link_platform(link)
         provider = pick_provider(platform, conn)
-        if provider is None:
+        is_board = platform == "ashby"
+        if provider is None and not is_board:
             continue
         summary["links"] += 1
         try:
-            refs = provider.expand(conn, link)
+            refs = listed_jobs(link) if is_board else provider.expand(conn, link)
         except Exception as exc:  # noqa: BLE001
             conn.execute(
                 "UPDATE links SET last_status = ?, last_error = ?, last_collect_at = ?, updated_at = ? WHERE id = ?",
@@ -515,27 +532,33 @@ def run_hiring_collection(conn: sqlite3.Connection, brand: dict, link_id: str | 
             pid = _upsert_posting(conn, link, ref)
             seen_ids.append(pid)
             summary["postings"] += 1
+            if is_board:
+                posting = dict(conn.execute("SELECT * FROM job_postings WHERE id=?", (pid,)).fetchone())
+                snap = JobSnapshot(title=ref.title, department=ref.department, city=ref.city,
+                                   jd_text=ref.jd_text, posted_at=ref.posted_at, is_open=True, raw=ref.raw)
+                result = _record_snapshot(conn, posting, snap)
+                summary["captured"] += 1
+                summary["changed"] += int(result["changed"])
         discovered.extend(seen_ids)
 
         # Disappearance = "招到人/岗位下线": close open postings not seen this run.
-        if real_expansion and seen_ids:
-            placeholders = ",".join("?" for _ in seen_ids)
+        if is_board or (real_expansion and seen_ids):
             stale = conn.execute(
                 f"""
                 SELECT * FROM job_postings
-                WHERE link_id = ? AND status = 'open' AND id NOT IN ({placeholders})
+                WHERE link_id = ? AND status = 'open' AND id NOT IN (SELECT value FROM json_each(?))
                 """,
-                (link["id"], *seen_ids),
+                (link["id"], json.dumps(seen_ids)),
             ).fetchall()
             for post_row in stale:
                 _close_posting(conn, dict(post_row))
                 summary["closed"] += 1
 
         reason = getattr(provider, "last_error", "")
-        link_status = "ok" if refs else ("blocked" if reason else "partial")
+        link_status = "ok" if refs or is_board else ("blocked" if reason else "partial")
         conn.execute(
             "UPDATE links SET last_status = ?, last_error = ?, last_collect_at = ?, updated_at = ? WHERE id = ?",
-            (link_status, "" if refs else reason or "未发现可读取的职位。", utc_now(), utc_now(), link["id"]),
+            (link_status, "" if link_status == "ok" else reason or "未发现可读取的职位。", utc_now(), utc_now(), link["id"]),
         )
 
     # Capture monitored open postings (fetch full JD + status).
@@ -546,7 +569,7 @@ def run_hiring_collection(conn: sqlite3.Connection, brand: dict, link_id: str | 
     postings = conn.execute(
         f"""
         SELECT * FROM job_postings
-        WHERE brand_id = ? AND (status = 'open' OR (status = 'closed' AND id IN (SELECT value FROM json_each(?))) OR
+        WHERE brand_id = ? AND platform != 'ashby' AND (status = 'open' OR (status = 'closed' AND id IN (SELECT value FROM json_each(?))) OR
               (status = 'unverified' AND platform = 'linkedin' AND url LIKE '%/jobs/view/%')) {listing_clause}
         ORDER BY last_seen DESC LIMIT 200
         """,
@@ -606,6 +629,9 @@ def _close_posting(conn: sqlite3.Connection, posting: dict) -> None:
             json.dumps({"reason": "disappeared_from_source"}, ensure_ascii=False), now,
         ),
     )
+    if posting.get("platform") == "ashby":
+        conn.execute("UPDATE job_postings SET config_json=json_set(config_json,'$.fingerprint.is_open',json('false')) WHERE id=?",
+                     (posting["id"],))
     conn.execute(
         "UPDATE job_postings SET status = 'closed', closed_at = ?, last_change_at = ?, updated_at = ? WHERE id = ?",
         (now, now, now, posting["id"]),

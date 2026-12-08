@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import { TimeRangePicker } from "../components/TimeRangePicker";
 import { TrendChart } from "../components/charts";
 import { AsyncProgress, Badge, Button, Card, EmptyState, Field, Input, Modal, SectionTitle, Select, Spinner, StatCard } from "../components/ui";
@@ -94,7 +94,9 @@ export default function Web() {
   const [range] = useTimeRange();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<WebMonitor | null>(null);
-  const [selected, setSelected] = useState<string | undefined>();
+  const [search, setSearch] = useSearchParams();
+  const selected = search.get("monitor") || undefined;
+  const setSelected = (id?: string) => setSearch(id ? { monitor: id } : {});
   const [now, setNow] = useState(() => Date.now());
   const { data: monitors = [], isLoading } = useWebMonitors(brandId);
   const { data: summary, isFetching: summaryLoading, error: summaryError } = useWebSummary(brandId, selected, range);
