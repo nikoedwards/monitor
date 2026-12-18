@@ -135,12 +135,27 @@ class SnapshotAnalysisCacheTests(unittest.TestCase):
             conn.execute("INSERT INTO web_snapshot_analyses(id, brand_id, start_date, end_date, snapshot_ids_json, result_json, created_at) "
                          "VALUES ('report', 'brand', '2026-10-01', '2026-10-30', ?, ?, ?)",
                          (json.dumps(["one"]), json.dumps({"summary": "已分析"}), datetime.now(timezone.utc).isoformat()))
+            self.assertTrue(web_domain.analyze_snapshots(**params)["cache_miss"])
+            conn.execute("UPDATE web_snapshot_analyses SET result_json = json_set(result_json, '$.analysis_version', ?)",
+                         (web_domain.WEB_ANALYSIS_VERSION,))
             self.assertEqual("已分析", web_domain.analyze_snapshots(**params)["summary"])
             insert("two")
             self.assertTrue(web_domain.analyze_snapshots(**params)["cache_miss"])
 
 
 class TextDiffTests(unittest.TestCase):
+    def test_consent_block_and_duplicate_countdown_do_not_change_the_offer(self):
+        offer = "Holiday Sale: Save up to 20%"
+        notice = "We Value Your Privacy\nWe use cookies to improve your experience.\nCookie Settings\nAccept All"
+        old = f"{offer}\nPrivacy Policy"
+        timer = "0\n0\nDays\n2\n3\nHours\n1\n8\nMins\n0\n3\nSecs"
+        new = f"{offer}\n{offer} Days, Hours, Mins, Secs: 2026-12-19T15:59:59\n{timer}\n{notice}\nPrivacy Policy"
+        score, _, changes = analyze_change({"text": new}, {"text_excerpt": old})
+        self.assertEqual((score, changes), (0, []))
+        score, _, changes = analyze_change({"text": new.replace("20%", "30%")}, {"text_excerpt": old})
+        self.assertGreater(score, 0)
+        self.assertIn({"type": "added", "text": "Holiday Sale: Save up to 30%"}, changes)
+
     def test_existing_copy_split_into_a_new_line_is_not_reported_as_added(self):
         phrase = "Trusted by over 2 million professionals globally"
         previous_text = f"Plaud IntelligenceTM {phrase}"
@@ -432,6 +447,22 @@ class VisualDiffTests(unittest.TestCase):
             self.assertTrue(result["available"])
             self.assertGreater(result["score"], 0.1)
             self.assertTrue(result["regions"])
+            self.assertFalse(result["possible_missing_media"])
+
+    def test_repeated_blank_media_requires_separate_sections_on_one_side(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            before = Path(tmp) / "before.png"
+            after = Path(tmp) / "after.png"
+            image = Image.new("RGB", (560, 1400), "white")
+            image.save(before)
+            photo = Image.linear_gradient("L").resize((560, 280))
+            for y, missing in [(0, False), (840, True)]:
+                image.paste(photo, (0, y))
+                image.save(after)
+                for a, b in [(before, after), (after, before)]:
+                    diff = compare_visuals(str(a), str(b))
+                    self.assertEqual(diff["possible_missing_media"], missing)
+                    self.assertGreater(diff["score"], .1)
 
     def test_all_browser_failures_raise_instead_of_generating_error_image(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -466,6 +497,67 @@ class VisualDiffTests(unittest.TestCase):
 
 
 class PeriodStatsTests(unittest.TestCase):
+    def test_historical_overlay_and_its_removal_are_not_two_campaign_events(self):
+        from server.snapshot_previews import ensure_preview
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.row_factory = sqlite3.Row
+        conn.executescript(SCHEMA)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(web_domain, "SNAPSHOT_DIR", Path(tmp)):
+            meta = {"media": {"chunked_screenshot": {"chunks": 5, "width": 1024, "chunk_height": 420}}}
+            for day in range(13, 17):
+                path = Path(tmp) / f"{day}.png"
+                image = Image.new("RGB", (1024, 2100), "#eac8af")
+                draw = ImageDraw.Draw(image)
+                offer = "Holiday Sale: Save up to 20%\nUp to 20% off\nShop Gifts"
+                if day == 14:
+                    for base in range(0, 2100, 420):
+                        draw.rectangle((20, base + 160, 410, base + 400), fill="white")
+                        for row in range(6):
+                            draw.text((40, base + 175 + row * 30), "We value your privacy", fill="black", font_size=20)
+                if day == 16:
+                    draw.rectangle((0, 500, 1024, 1500), fill="navy")
+                image.save(path)
+                ensure_preview(path, 480)
+                conn.execute("""INSERT INTO web_snapshots
+                    (id,monitor_id,snapshot_date,url,page_key,created_at,text_excerpt,screenshot_path,
+                     visual_change_score,visual_regions_json,raw_json)
+                    VALUES (?,'monitor',?,'https://example.com','https://example.com',?,?,?,?,?,?)""",
+                    (str(day), f"2026-12-{day}", f"2026-12-{day}", offer, path.name, .43 if day > 13 else 0,
+                     '[{"x":0.1}]', json.dumps(meta)))
+            rows = _query_snapshots(conn, "2026-12-14", "2026-12-16", descending=False)
+            self.assertEqual([s["has_meaningful_change"] for s in rows], [False, False, True])
+            self.assertEqual([s["visual_regions"] for s in rows[:2]], [[], []])
+            self.assertTrue(rows[0]["comparison_url"].endswith("?full=true"))
+            self.assertEqual(_period_stats(rows, "2026-12-14", "2026-12-16")["changed_days"], 1)
+            with patch.object(web_domain.ai, "analyze_web_snapshots") as generate:
+                result = web_domain.analyze_snapshots(conn=conn, start_date="2026-12-14", end_date="2026-12-15")
+                generate.assert_not_called()
+                self.assertEqual(result["major_events"], [])
+                self.assertEqual(result["business_signals"], [])
+                self.assertIn("2 次", result["caveats"][0])
+            from tools.rebuild_snapshot_history import rescore
+            with patch("server.snapshot.SNAPSHOT_DIR", Path(tmp)):
+                counts = rescore(conn)
+                self.assertEqual(counts["rescored"], 4)
+                self.assertEqual(counts["text_only"], 2)
+                self.assertEqual(rescore(conn)["already_current"], 4)
+            saved = conn.execute("SELECT * FROM web_snapshots WHERE id='14'").fetchone()
+            self.assertIsNone(saved["visual_change_score"])
+            self.assertEqual(json.loads(saved["raw_json"])["original_comparison"]["visual_change_score"], .43)
+            self.assertEqual(saved["text_excerpt"], offer)
+            self.assertGreater(conn.execute("SELECT visual_change_score FROM web_snapshots WHERE id='16'").fetchone()[0], .1)
+
+    def test_mixed_render_modes_keep_independent_text_evidence(self):
+        row = {"id": "second", "raw_json": '{"script_execution_disabled": true}',
+               "_previous_snapshot_id": "first", "_previous_raw_json": '{"script_execution_disabled":false}',
+               "_previous_text_excerpt": "Our original storefront", "text_excerpt": "Our new store launches today",
+               "visual_change_score": .42}
+        item = web_domain._refresh_snapshot_text_analysis(snapshot_to_dict(row))
+        self.assertIsNone(item["visual_change_score"])
+        self.assertTrue(item["has_meaningful_change"])
+        self.assertIn("仅比较文字", item["summary"])
+
     def test_period_stats_count_change_days_and_interval(self):
         snapshots = [
             {"snapshot_date": "2026-07-01", "page_path": "/", "change_score": 0, "visual_change_score": 0},
@@ -916,6 +1008,7 @@ class ArchiveFallbackTests(unittest.TestCase):
             self.assertTrue(result["page"]["final_url"].startswith("data:text/html;charset=utf-8,"))
             self.assertEqual(result["page"]["title"], "")
             self.assertIn("Tall archived page", result["page"]["text"])
+            self.assertNotIn("Cookies on our site", result["page"]["text"])
             content = (root / "page.html").read_text(encoding="utf-8")
             self.assertIn("data-monitor-archive-url", content)
             self.assertIn('data-monitor-archive-guard="5"', content)

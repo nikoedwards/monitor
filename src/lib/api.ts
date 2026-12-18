@@ -605,8 +605,9 @@ export interface WebSnapshot {
   archive_self_contained?: boolean;
   capture_method?: string;
   change_score?: number;
-  visual_change_score?: number;
-  visual_change_ratio?: number;
+  visual_change_score?: number | null;
+  visual_change_ratio?: number | null;
+  visual_exclusion?: string;
   effective_change_score?: number;
   has_meaningful_change?: boolean;
   visual_regions: { x: number; y: number; width: number; height: number; change_ratio: number }[];

@@ -11,14 +11,14 @@ PREVIEW_WIDTHS = (480, 960, 1440)
 _preview_lock = Lock()
 
 
-def _preview_path(source: Path, width: int) -> Path:
+def preview_path(source: Path, width: int) -> Path:
     return source.with_name(f"{source.name}.card-{width}.webp")
 
 
 def ensure_preview(source: Path, width: int) -> Path:
     if width not in PREVIEW_WIDTHS:
         raise ValueError("Unsupported snapshot preview width")
-    target = _preview_path(source, width)
+    target = preview_path(source, width)
     if target.is_file():
         return target
     with _preview_lock:
@@ -43,4 +43,4 @@ def delete_screenshot(source: Path) -> None:
     with _preview_lock:
         source.unlink(missing_ok=True)
         for width in PREVIEW_WIDTHS:
-            _preview_path(source, width).unlink(missing_ok=True)
+            preview_path(source, width).unlink(missing_ok=True)

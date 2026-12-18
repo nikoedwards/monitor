@@ -21,6 +21,67 @@ def _has_browser() -> bool:
 
 @unittest.skipUnless(_has_browser(), "Chromium is not installed")
 class SnapshotCdpIntegrationTests(unittest.TestCase):
+    def test_shadow_consent_inserted_between_guard_and_paint(self):
+        from server.snapshot_cdp import _Page
+
+        original = _Page.screenshot
+
+        def insert_during_capture(page, **options):
+            page.evaluate("""() => {
+              const host = document.createElement('div');
+              host.id = 'cmpwrapper';
+              const root = host.attachShadow({mode:'open'});
+              root.innerHTML = '<style>:host {display:block!important;position:fixed;inset:0;background:red}</style>';
+              document.body.appendChild(host);
+            }""")
+            return original(page, **options)
+
+        source = "<body style='background:#123456'>Product information</body>"
+        with tempfile.TemporaryDirectory() as tmp, patch.object(_Page, "screenshot", insert_during_capture):
+            root = Path(tmp)
+            result = capture("data:text/html," + quote(source), root / "page.png", root / "page.html", source)
+            self.assertNotIn("error", result)
+            with Image.open(root / "page.png") as image:
+                self.assertEqual(image.getpixel((300, 100)), (18, 52, 86))
+
+    def test_consent_never_repeats_across_tiles_or_enters_page_text(self):
+        source = """<style>
+          body {margin:0;background:#123456;overflow:hidden}
+          main {height:2200px}
+          aside,#cmpwrapper {position:fixed;left:0;bottom:0;width:360px;height:180px;background:red}
+          header {position:fixed;background:green;top:0;width:100%;height:32px}
+        </style>
+        <header>Holiday Sale: Save up to 20%</header>
+        <motion-element class="scroll-trigger slide_in" style="opacity:.01;position:absolute;top:100px;
+            left:0;width:100px;height:600px;background:green"></motion-element>
+        <main>Privacy Policy and Cookie Policy</main>
+        <aside role="dialog">We Value Your Privacy
+          <button onclick="document.title='clicked'">Accept All</button>
+        </aside>
+        <script>
+          addEventListener('scroll', () => {
+            const host = document.createElement('div');
+            host.id = 'cmpwrapper';
+            host.attachShadow({mode:'closed'}).innerHTML =
+              '<style>:host {display:block!important}</style><button>Accept All</button>';
+            document.body.appendChild(host);
+          }, {once:true})
+        </script>"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = capture("data:text/html," + quote(source), root / "page.png", root / "page.html", source)
+            self.assertNotIn("error", result)
+            self.assertNotIn("Accept All", result["page"]["text"])
+            self.assertNotIn("We Value", result["page"]["text"])
+            self.assertNotEqual(result["page"]["title"], "clicked")
+            self.assertIn("Holiday Sale: Save up to 20%", result["page"]["text"])
+            self.assertIn("Privacy Policy and Cookie Policy", result["page"]["text"])
+            with Image.open(root / "page.png") as image:
+                self.assertEqual(image.height, 2200)
+                self.assertEqual(image.getpixel((300, 10)), (0, 128, 0))
+                self.assertEqual(image.crop((10, 100, 11, 700)).getcolors(), [(600, (0, 128, 0))])
+                self.assertEqual(image.crop((300, 32, 301, 2200)).getcolors(), [(2168, (18, 52, 86))])
+
     def test_preloader_fades_before_tiles_are_captured(self):
         source = """<style>
           body {margin:0; background:#123456}

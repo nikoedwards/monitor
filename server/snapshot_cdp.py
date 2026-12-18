@@ -26,6 +26,7 @@ from .snapshot import (
     _wait_for_loading_overlay,
     _write_fallback_archive,
 )
+from .snapshot_consent import CONSENT_GUARD
 
 CDP_STARTUP_TIMEOUT_SECONDS = int(os.environ.get("MONITOR_CAPTURE_CDP_STARTUP_TIMEOUT_SECONDS", "20"))
 
@@ -125,6 +126,18 @@ class _Page:
         time.sleep(milliseconds / 1000)
 
     def screenshot(self, **_options):
+        # Match Playwright's animations="disabled" for transitions created
+        # on scroll, after the initial document was prepared.
+        self.evaluate("""() => {
+          for (const animation of document.getAnimations()) {
+            const target = animation.effect?.target;
+            if (!target?.getBoundingClientRect || animation.playState !== 'running') continue;
+            const rect = target.getBoundingClientRect();
+            if (rect.top >= innerHeight || rect.bottom <= 0) continue;
+            if (animation.effect.getTiming().iterations === Infinity) animation.pause();
+            else try { animation.finish(); } catch (_) {}
+          }
+        }""")
         result = self.call("Page.captureScreenshot", {
             "format": "png", "captureBeyondViewport": False, "fromSurface": True,
             "optimizeForSpeed": True,
@@ -162,21 +175,30 @@ def _capture_rendered_document(page, data, png_path, height, max_height, mark_st
         if attempt:
             data = page.rendered_document()
         _wait_for_loading_overlay(page)
+        page.evaluate(CONSENT_GUARD)
+        if data.get("ready") != "complete":
+            # Give the initial hero and deferred widgets a bounded window
+            # before measuring the document and stitching the first tile.
+            for _ in range(10):
+                if page.evaluate("document.readyState") == "complete":
+                    break
+                page.wait_for_timeout(150)
         page.evaluate("""() => {
           for (const v of document.querySelectorAll('video')) { v.pause(); v.preload = 'none'; }
-          // Preserve the final opacity of completed entrance/exit animations.
-          for (const animation of document.getAnimations()) {
-            if (animation.effect?.getTiming().iterations === Infinity) animation.pause();
-          }
           const s=document.createElement('style');
           s.textContent='*,*::before,*::after{caret-color:transparent!important}';
           document.head.appendChild(s);
         }""")
         mark_stage("screenshot")
         tiles = _capture_chunked_screenshot(page, png_path, height, max_height=max_height)
+        page.evaluate(CONSENT_GUARD)
+        data["text"] = page.evaluate("(document.body?.innerText || '').slice(0, 200000)")
         # Storefronts can redirect to a campaign after the original DOM is ready.
         # Never publish a stitch (or page text) assembled across documents.
         if page.evaluate("[performance.timeOrigin, location.href]") == [data.pop("time_origin"), data["final_url"]]:
+            if not data["text"].strip():
+                png_path.unlink(missing_ok=True)
+                raise SnapshotCaptureError("移除隐私提示后页面没有可见正文，截图暂缓")
             return data, tiles
         png_path.unlink(missing_ok=True)
     raise SnapshotCaptureError("截图期间页面持续跳转，截图暂缓")

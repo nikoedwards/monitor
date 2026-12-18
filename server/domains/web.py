@@ -25,6 +25,7 @@ from ..config import DEFAULT_CRAWL_LIMIT, SNAPSHOT_DIR
 from ..fetchers import FetchError, fetch_page
 from ..schemas import WebMonitorIn, WebMonitorUpdate
 from ..snapshot_previews import PREVIEW_WIDTHS, delete_screenshot, ensure_preview
+from ..snapshot_consent import visual_exclusion
 from ..snapshot import (
     ARCHIVE_REPLAY_VERSION,
     analyze_change,
@@ -62,6 +63,7 @@ _manual_worker_running = False
 DEFAULT_INTERVAL_MINUTES = 1440
 VISUAL_CHANGE_THRESHOLD = 0.025
 TEXT_CHANGE_THRESHOLD = 0.15
+WEB_ANALYSIS_VERSION = 2
 SNAPSHOT_RETRY_DELAYS_MINUTES = (10, 30, 60, 180)
 SNAPSHOT_RESOURCE_RETRY_MINUTES = SNAPSHOT_RETRY_DELAYS_MINUTES[0]
 SNAPSHOT_RECOVERY_RETRY_MINUTES = 360
@@ -191,6 +193,16 @@ def snapshot_to_dict(row: sqlite3.Row | dict) -> dict:
     item["changes"] = json.loads(item.pop("changes_json", None) or "[]")
     item["visual_regions"] = json.loads(item.pop("visual_regions_json", None) or "[]")
     raw = json.loads(item.pop("raw_json", None) or "{}")
+    previous_meta = json.loads(item.pop("_previous_raw_json", None) or "{}")
+    reason = raw.get("visual_exclusion")
+    if item.get("_previous_snapshot_id") and not reason and float(item.get("visual_change_score") or 0) >= VISUAL_CHANGE_THRESHOLD:
+        reason = visual_exclusion(
+            SNAPSHOT_DIR, {"meta": raw, "text_excerpt": item.get("text_excerpt"), "screenshot_path": item.get("screenshot_path")},
+            {"meta": previous_meta, "text_excerpt": item.get("_previous_text_excerpt"),
+             "screenshot_path": item.get("_previous_screenshot_path")},
+        )
+    if reason:
+        item.update(visual_exclusion=reason, visual_change_score=None, visual_change_ratio=None, visual_regions=[])
     item["capture_method"] = raw.get("method")
     item["archive_self_contained"] = bool((raw.get("archive") or {}).get("self_contained"))
     item["screenshot_url"] = f"/snapshots/{item['screenshot_path']}" if item.get("screenshot_path") else ""
@@ -216,7 +228,7 @@ def _refresh_snapshot_text_analysis(item: dict) -> dict:
     item["previous_snapshot_id"] = previous_id
     item["previous_created_at"] = previous_created_at
     item["comparison_url"] = (
-        f"/api/web/snapshots/{item['id']}/comparison"
+        f"/api/web/snapshots/{item['id']}/comparison" + ("?full=true" if item.get("visual_exclusion") else "")
         if previous_id and previous_screenshot and item.get("screenshot_path")
         else ""
     )
@@ -234,7 +246,9 @@ def _refresh_snapshot_text_analysis(item: dict) -> dict:
             },
         )
         visual_score = float(item.get("visual_change_score") or 0)
-        if visual_score >= VISUAL_CHANGE_THRESHOLD:
+        if item.get("visual_exclusion"):
+            summary += f" {item['visual_exclusion']}，本次仅比较文字。"
+        elif visual_score >= VISUAL_CHANGE_THRESHOLD:
             summary += f" 视觉变化约 {visual_score * 100:.0f}%。"
         elif text_score >= TEXT_CHANGE_THRESHOLD:
             summary += " 截图视觉变化较小，主要差异来自文本。"
@@ -385,6 +399,8 @@ def _reuse_recent_shared_capture(
         except (TypeError, ValueError):
             capture_meta = {}
         capture_meta["method"] = "shared_recent_capture"
+        # Exclusion belongs to the source monitor's comparison, not the image.
+        capture_meta.pop("visual_exclusion", None)
         capture_meta["shared_source_snapshot_id"] = candidate["id"]
         archive_meta = capture_meta.setdefault("archive", {})
         archive_meta["archive_size"] = archive_target.stat().st_size
@@ -395,6 +411,33 @@ def _reuse_recent_shared_capture(
         }
         return screenshot_name, archive_name, capture_meta, page, candidate.get("text_hash") or ""
     return None
+
+
+def compare_capture(current, previous, capture_meta, screenshot, *, stored_visual=None):
+    """Use the same evidence rules for live and historical comparisons."""
+    text_score, summary, changes = analyze_change(current, previous)
+    reason = visual_exclusion(
+        SNAPSHOT_DIR, {"meta": capture_meta, "text_excerpt": current["text"], "screenshot_path": screenshot},
+        {"meta": json.loads(previous.get("raw_json") or "{}"), "text_excerpt": previous.get("text_excerpt"),
+         "screenshot_path": previous.get("screenshot_path")},
+    ) if previous else ""
+    visual = {} if reason else compare_visuals(screenshot, previous.get("screenshot_path") if previous else None)
+    if previous and not reason and not visual.get("available") and stored_visual is not None:
+        # Missing historical files are not evidence of a zero pixel diff.
+        visual = stored_visual
+    if (visual.get("possible_missing_media") and visual.get("score", 0) >= VISUAL_CHANGE_THRESHOLD
+            and text_score < .02 and not changes):
+        reason = "多处图片区域空白，可能尚未加载"
+    if reason:
+        capture_meta["visual_exclusion"] = reason
+        summary += f" {reason}，本次仅比较文字。"
+        visual = {}
+    if visual.get("available"):
+        if visual.get("score", 0) >= VISUAL_CHANGE_THRESHOLD:
+            summary += f" 视觉变化约 {visual['score'] * 100:.0f}%。"
+        elif text_score >= TEXT_CHANGE_THRESHOLD:
+            summary += " 截图视觉变化较小，主要差异来自文本。"
+    return text_score, summary, changes, visual
 
 
 def _capture_one(conn: sqlite3.Connection, monitor: dict, url: str, *, wait_for_browser: bool = False) -> dict:
@@ -429,6 +472,7 @@ def _capture_one(conn: sqlite3.Connection, monitor: dict, url: str, *, wait_for_
         if _failed_capture_metadata(json.dumps(capture_meta)):
             raise SnapshotCaptureError(capture_meta.get("error") or "截图引擎未生成真实网页截图")
         rendered_page = capture_meta.pop("page", {}) or {}
+        capture_meta["consent_guard"] = True
         page["final_url"] = rendered_page.get("final_url") or page.get("final_url") or url
         page["title"] = rendered_page.get("title") or page.get("title") or host_key(url) or url
         page["text"] = (rendered_page.get("text") or page.get("text") or "").strip()
@@ -440,13 +484,8 @@ def _capture_one(conn: sqlite3.Connection, monitor: dict, url: str, *, wait_for_
         "text": page.get("text"),
         "text_hash": shared_text_hash or text_hash(page.get("text", "")),
     }
-    text_score, summary, changes = analyze_change(current, previous)
-    visual = compare_visuals(screenshot, previous.get("screenshot_path") if previous else None)
-    if visual.get("available"):
-        if visual.get("score", 0) >= VISUAL_CHANGE_THRESHOLD:
-            summary += f" 视觉变化约 {visual['score'] * 100:.0f}%。"
-        elif text_score >= TEXT_CHANGE_THRESHOLD:
-            summary += " 截图视觉变化较小，主要差异来自文本。"
+    text_score, summary, changes, visual = compare_capture(current, previous, capture_meta, screenshot)
+    capture_meta["comparison_version"] = WEB_ANALYSIS_VERSION
     archive_size = int((capture_meta.get("archive") or {}).get("archive_size") or 0)
     try:
         ensure_preview(SNAPSHOT_DIR / screenshot, PREVIEW_WIDTHS[0])
@@ -667,6 +706,7 @@ def _query_snapshots(
                 LAG(ws.title) OVER snapshot_order AS _previous_title,
                 LAG(ws.text_excerpt) OVER snapshot_order AS _previous_text_excerpt,
                 LAG(ws.text_hash) OVER snapshot_order AS _previous_text_hash,
+                LAG(ws.raw_json) OVER snapshot_order AS _previous_raw_json,
                 LAG(ws.screenshot_path) OVER snapshot_order AS _previous_screenshot_path,
                 LAG(ws.created_at) OVER snapshot_order AS _previous_created_at
             FROM web_snapshots AS ws
@@ -728,6 +768,7 @@ def _period_stats(snapshots: list[dict], start: str, end: str) -> dict:
         "end_date": end,
         "range_days": range_days,
         "total_snapshots": len(snapshots),
+        "excluded_visuals": sum(bool(snapshot.get("visual_exclusion")) for snapshot in snapshots),
         "changed": len(changed),
         "changed_days": len(changed_dates),
         "change_day_rate": round(len(changed_dates) / max(range_days, 1), 4),
@@ -924,7 +965,7 @@ def snapshot_preview(snapshot_id: str, request: Request, width: int = PREVIEW_WI
 
 
 @router.get("/snapshots/{snapshot_id}/comparison")
-def snapshot_comparison(snapshot_id: str, region: int = 0, conn: sqlite3.Connection = Depends(get_conn)):
+def snapshot_comparison(snapshot_id: str, region: int = 0, conn: sqlite3.Connection = Depends(get_conn), full: bool = False):
     """Render a focused before/after image for one stored visual-change region."""
     row = conn.execute("SELECT * FROM web_snapshots WHERE id = ?", (snapshot_id,)).fetchone()
     if not row:
@@ -946,7 +987,7 @@ def snapshot_comparison(snapshot_id: str, region: int = 0, conn: sqlite3.Connect
     if not previous:
         raise HTTPException(status_code=404, detail="没有可用于对比的上一张截图")
 
-    regions = json.loads(current.get("visual_regions_json") or "[]")
+    regions = [] if full else json.loads(current.get("visual_regions_json") or "[]")
     selected_regions = None
     if regions:
         if region < 0 or region >= len(regions):
@@ -1038,9 +1079,10 @@ def analyze_snapshots(
             """
             SELECT * FROM web_snapshot_analyses
             WHERE brand_id IS ? AND monitor_id IS ? AND start_date = ? AND end_date = ?
+              AND json_extract(result_json, '$.analysis_version') = ?
             ORDER BY created_at DESC, rowid DESC LIMIT 1
             """,
-            (brand_id, monitor_id, start, end),
+            (brand_id, monitor_id, start, end, WEB_ANALYSIS_VERSION),
         ).fetchone()
         # A daily report remains readable after more snapshots arrive that day.
         # Explicit refresh still analyzes the current set of snapshots.
@@ -1055,7 +1097,7 @@ def analyze_snapshots(
         job = analysis_job(
             conn, key, lambda worker: _generate_snapshot_analysis(worker, brand_id, monitor_id, start, end),
             start=not cached_only and (refresh or previous is None), refresh=True,
-            revision=json.dumps(snapshot_ids),
+            revision=json.dumps([WEB_ANALYSIS_VERSION, snapshot_ids]),
         )
         if job.get("generation", {}).get("status") == "completed":
             return {**job, "cached": True}
@@ -1085,23 +1127,19 @@ def _generate_snapshot_analysis(conn: sqlite3.Connection, brand_id: str | None, 
     events = []
     for snapshot in candidates:
         previous = conn.execute(
-            f"""
-            SELECT * FROM web_snapshots
-            WHERE monitor_id = ? AND page_key = ? AND created_at < ?
-              AND ({_VALID_CAPTURE_SQL})
-            ORDER BY created_at DESC LIMIT 1
-            """,
-            (snapshot["monitor_id"], canonical_url(snapshot.get("final_url") or snapshot.get("url") or ""), snapshot["created_at"]),
+            "SELECT screenshot_path FROM web_snapshots WHERE id = ?", (snapshot["previous_snapshot_id"],)
         ).fetchone()
         if not previous or not previous["screenshot_path"] or not snapshot.get("screenshot_path"):
             continue
         events.append({
             "date": snapshot["snapshot_date"],
             "page": snapshot.get("page_path") or "/",
-            "visual_score": snapshot.get("visual_change_score") or 0,
+            "visual_score": snapshot.get("visual_change_score"),
             "text_score": snapshot.get("change_score") or 0,
             "text_changes": snapshot.get("changes") or [],
-            "image": visual_comparison_image(previous["screenshot_path"], snapshot["screenshot_path"], snapshot.get("visual_regions") or []),
+            "visual_exclusion": snapshot.get("visual_exclusion"),
+            "image": None if snapshot.get("visual_exclusion") else visual_comparison_image(
+                previous["screenshot_path"], snapshot["screenshot_path"], snapshot.get("visual_regions") or []),
         })
 
     monitor_name = "全部网页监控"
@@ -1114,9 +1152,10 @@ def _generate_snapshot_analysis(conn: sqlite3.Connection, brand_id: str | None, 
             "highlights": [],
             "change_categories": [],
             "major_events": [],
-            "frequency_assessment": "当前数据不足以形成可靠的变化频率判断。",
+            "frequency_assessment": f"本期共采集 {summary['total_snapshots']} 次，未确认有效变化。",
             "business_signals": [],
-            "caveats": ["至少需要两张可正常读取的同页面截图才能进行视觉对比。"],
+            "caveats": [] if any(s.get("previous_snapshot_id") for s in snapshots) else [
+                "至少需要两张可正常读取的同页面截图才能进行视觉对比。"],
             "model": "deterministic",
         }
     else:
@@ -1126,6 +1165,7 @@ def _generate_snapshot_analysis(conn: sqlite3.Connection, brand_id: str | None, 
             compact_stats = {
                 "range_days": summary["range_days"],
                 "total_snapshots": summary["total_snapshots"],
+                "excluded_visuals": summary["excluded_visuals"],
                 "changed": summary["changed"],
                 "changed_days": summary["changed_days"],
                 "change_day_rate": summary["change_day_rate"],
@@ -1151,6 +1191,10 @@ def _generate_snapshot_analysis(conn: sqlite3.Connection, brand_id: str | None, 
         except ai.LlmError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+    if summary["excluded_visuals"]:
+        result.setdefault("caveats", []).append(
+            f"有 {summary['excluded_visuals']} 次对比因浮层遮挡或页面渲染差异，仅采用文字证据。")
+    result["analysis_version"] = WEB_ANALYSIS_VERSION
     analysis_id = new_id()
     created_at = utc_now()
     conn.execute(

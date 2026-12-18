@@ -20,6 +20,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import xml.etree.ElementTree as ET
@@ -35,6 +36,7 @@ from .browser_jobs import available_memory_mb as _available_memory_mb
 from .browser_jobs import kill_process_tree
 from .config import ROOT, SNAPSHOT_DIR
 from .fetchers import _is_blocked_host
+from .snapshot_consent import CONSENT_GUARD, without_consent_text
 from .util import clean_text
 
 _PLAYWRIGHT_AVAILABLE: bool | None = None
@@ -70,7 +72,6 @@ CAPTURE_EMERGENCY_MAX_STITCH_HEIGHT = int(
 CAPTURE_MAX_STITCH_HEIGHT = int(os.environ.get("MONITOR_CAPTURE_MAX_STITCH_HEIGHT", "16000"))
 CAPTURE_NAVIGATION_TIMEOUT_MS = 15_000
 CAPTURE_RENDER_WAIT_TIMEOUT_MS = 8_000
-CAPTURE_BROWSER_TIMEOUT_SECONDS = 25
 CAPTURE_JOB_TIMEOUT_SECONDS = int(os.environ.get("MONITOR_CAPTURE_JOB_TIMEOUT_SECONDS", "90"))
 CAPTURE_START_HEADROOM_MB = int(os.environ.get("MONITOR_CAPTURE_START_HEADROOM_MB", "192"))
 CAPTURE_RESERVE_MB = int(os.environ.get("MONITOR_CAPTURE_RESERVE_MB", "96"))
@@ -725,12 +726,49 @@ def _write_png_strips(path: Path, width: int, height: int, strips) -> None:
         chunk(b"IEND", b"")
 
 
+def _warm_lazy_media(page, chunk_height: int) -> None:
+    """Trigger intersection observers before measuring an image-heavy page."""
+    height = page.evaluate("""() => document.images.length >= 10 &&
+        document.documentElement.offsetHeight > innerHeight * 2
+        ? document.documentElement.offsetHeight : 0""")
+    if not height:
+        return
+    # Bound the pass even on infinite-scroll pages. No extra PNGs or
+    # resource archives are held by the low-memory worker.
+    for y in range(0, min(int(height), chunk_height * 24), chunk_height):
+        page.evaluate("(scrollY) => window.scrollTo({top: scrollY, behavior: 'instant'})", y)
+        page.wait_for_timeout(135)
+    page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
+    page.wait_for_timeout(350)
+    page.evaluate(CONSENT_GUARD)
+
+
+def _settle_visible_media(page, timeout_ms: int) -> None:
+    """Avoid comparing lazy placeholders with loaded photos on later visits."""
+    page.evaluate("""(async (timeout) => {
+      const pending = [];
+      for (const image of document.images) {
+        if (image.complete || !image.currentSrc && !image.src && !image.srcset) continue;
+        const rect = image.getBoundingClientRect();
+        if (!rect.width || !rect.height || rect.top >= innerHeight || rect.bottom <= 0 ||
+            rect.left >= innerWidth || rect.right <= 0) continue;
+        image.loading = 'eager';
+        pending.push(image.decode().catch(() => {}));
+      }
+      if (pending.length) await Promise.race([
+        Promise.all(pending), new Promise(resolve => setTimeout(resolve, timeout))
+      ]);
+    })""" + f"({timeout_ms})")
+
+
 def _capture_chunked_screenshot(
     page, png_path: Path, chunk_height: int, *, max_height: int | None = None,
 ) -> dict:
     """Capture and stitch one viewport at a time, writing only the final PNG."""
     from PIL import Image
 
+    page.evaluate(CONSENT_GUARD)
+    _warm_lazy_media(page, chunk_height)
     dimensions = page.evaluate(
         """() => {
           // Overlap tiles by the height of top bars so their repeated pixels
@@ -768,6 +806,9 @@ def _capture_chunked_screenshot(
     def capture_strips():
         nonlocal chunks
         previous_end = 0
+        # Keep the low-memory worker within its existing deadline even when
+        # many media URLs are slow. Never promote offscreen media in bulk.
+        media_budget_ms = 3000
         for y in chain(positions, tail):
             end = min(y + viewport_height, document_height)
             rows = round(end * scale) - round(previous_end * scale)
@@ -777,6 +818,11 @@ def _capture_chunked_screenshot(
                 continue
             page.evaluate("(scrollY) => window.scrollTo({top: scrollY, left: 0, behavior: 'instant'})", y)
             page.wait_for_timeout(80)
+            if media_budget_ms > 0:
+                started = time.monotonic()
+                _settle_visible_media(page, min(1500 if not chunks else 650, media_budget_ms))
+                media_budget_ms -= round((time.monotonic() - started) * 1000)
+            page.evaluate(CONSENT_GUARD)
             png_data = page.screenshot(full_page=False, animations="disabled", caret="hide")
             chunks += 1
             with Image.open(io.BytesIO(png_data)) as chunk:
@@ -946,6 +992,12 @@ def _serialize_archive(page, resources: dict[str, str], original_url: str) -> st
         r"""
         ({ resources, originalUrl, guardScript, guardVersion }) => {
           const clone = document.documentElement.cloneNode(true);
+          for (const cover of clone.querySelectorAll('[data-monitor-cover]')) cover.replaceWith(...cover.childNodes);
+          for (const style of clone.querySelectorAll('style[data-monitor-capture]')) style.remove();
+          for (const el of [clone, ...clone.querySelectorAll('[data-monitor-consent],[data-monitor-unlock]')]) {
+            el.removeAttribute('data-monitor-consent');
+            el.removeAttribute('data-monitor-unlock');
+          }
           const head = clone.querySelector('head') || clone.insertBefore(document.createElement('head'), clone.firstChild);
           for (const base of clone.querySelectorAll('base')) base.remove();
           for (const refresh of clone.querySelectorAll('meta[http-equiv="refresh" i]')) refresh.remove();
@@ -1069,6 +1121,14 @@ def _write_fallback_archive(
 <pre>{html_escape(excerpt)}</pre><details><summary>原始 HTML 源码</summary><pre>{html_escape(original)}</pre></details></body></html>"""
     path.write_text(page, encoding="utf-8")
     return filename
+
+
+def _capture_visible_text(page) -> str:
+    page.evaluate(CONSENT_GUARD)
+    text = page.evaluate("(document.body?.innerText || '').slice(0, 200000)")
+    if not text.strip():
+        raise SnapshotCaptureError("移除隐私提示后页面没有可见正文，截图暂缓")
+    return text
 
 
 def _playwright_capture(
@@ -1226,16 +1286,13 @@ def _playwright_capture(
                     "chunked_screenshot": chunk_meta,
                 }
                 archive_url = url if source_html_fallback else (page.url or url)
-                try:
-                    safe_text = page.locator("body").inner_text(timeout=2_000)[:30_000]
-                except Exception:
-                    safe_text = ""
+                rendered_text = _capture_visible_text(page)
                 _write_fallback_archive(
                     html_path.name,
                     archive_url,
                     page.title() or "",
                     source_html[:1_000_000],
-                    safe_text,
+                    rendered_text,
                     "低内存安全模式：已生成分块整页截图，未生成自包含资源归档",
                     root=html_path.parent,
                 )
@@ -1246,12 +1303,15 @@ def _playwright_capture(
                     "archive_size": html_path.stat().st_size if html_path.exists() else 0,
                 }
             else:
+                page.evaluate(CONSENT_GUARD)
                 media = _prepare_page_for_full_capture(page)
                 try:
                     page.wait_for_load_state("networkidle", timeout=5_000)
                 except PlaywrightTimeoutError:
                     page.wait_for_timeout(1000)
+                page.evaluate(CONSENT_GUARD)
                 page.screenshot(path=str(png_path), full_page=True, animations="disabled", caret="hide")
+                rendered_text = _capture_visible_text(page)
                 try:
                     manifest = _archive_manifest(page)
                     resources, archive_meta = _build_archive_resource_map(context, manifest, loaded)
@@ -1264,11 +1324,11 @@ def _playwright_capture(
                 page_data = {
                     "final_url": page.url or url,
                     "title": page.title(),
-                    "text": page.locator("body").inner_text(timeout=5_000)[:200_000],
+                    "text": rendered_text,
                     "html": source_html[:3_000_000] if safe_mode else page.content()[:3_000_000],
                 }
             except Exception:
-                page_data = {"final_url": page.url or url, "title": "", "text": "", "html": ""}
+                page_data = {"final_url": page.url or url, "title": "", "text": rendered_text, "html": ""}
             browser.close()
         _PLAYWRIGHT_AVAILABLE = True
         if png_path.exists() and png_path.stat().st_size > 0:
@@ -1523,24 +1583,11 @@ def _browser_candidates() -> list[str]:
     return available
 
 
-def _subprocess_capture(url: str, png_path: Path) -> dict | None:
-    errors = []
-    for browser in _browser_candidates():
-        for flag in ("--headless=new", "--headless"):
-            command = [
-                browser, flag, "--disable-gpu", "--hide-scrollbars", "--disable-dev-shm-usage", "--no-sandbox",
-                "--no-first-run", "--no-default-browser-check", "--window-size=1440,1200", f"--screenshot={png_path}", url,
-            ]
-            try:
-                result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=CAPTURE_BROWSER_TIMEOUT_SECONDS)
-                if result.returncode == 0 and png_path.exists() and png_path.stat().st_size > 0:
-                    return {"method": "headless_browser", "browser": browser}
-                errors.append((result.stderr or result.stdout or f"exit {result.returncode}").strip()[:200])
-            except Exception as exc:
-                errors.append(str(exc)[:200])
-    if errors:
-        return {"error": "; ".join(error for error in errors if error)[:500]}
-    return None
+def _subprocess_capture(url: str, png_path: Path, html_path: Path, html: str) -> dict:
+    # The plain --screenshot CLI cannot clean overlays or read rendered text.
+    from .snapshot_cdp import capture as capture_cdp
+
+    return capture_cdp(url, png_path, html_path, html)
 
 
 def _fallback_font(*, bold: bool = False):
@@ -1788,10 +1835,8 @@ def _capture_artifacts_unlocked(
             f"HTML 预抓失败：{prefetch_error}；Chromium 直接访问也失败：{error}"
         )
 
-    sub_result = _subprocess_capture(url, png_path)
+    sub_result = _subprocess_capture(url, png_path, html_path, html)
     if sub_result and "error" not in sub_result:
-        _write_fallback_archive(html_filename, url, title, html, text, "Playwright archive unavailable")
-        sub_result["archive"] = {"self_contained": False, "archive_size": html_path.stat().st_size}
         return png_filename, html_filename, sub_result
 
     error = (pw_result or {}).get("error", "") or (sub_result or {}).get("error", "") or "No headless browser available"
@@ -1886,12 +1931,24 @@ def compare_visuals(current_filename: str, previous_filename: str | None) -> dic
                 score = 0.0
 
             regions = []
+            # An otherwise identical long page can be captured before
+            # several lazy photos load. Track evidence on each side; a
+            # single changed hero or two different photos do not qualify.
+            blank_rows = [{}, {}]
             tile = 140
             for top in range(0, canvas_height, tile):
                 for left in range(0, target_width, tile):
                     right, bottom = min(target_width, left + tile), min(canvas_height, top + tile)
                     region_histogram = mask.crop((left, top, right, bottom)).histogram()
                     region_ratio = region_histogram[255] / max((right - left) * (bottom - top), 1)
+                    if region_ratio >= .2 and bottom - top == tile:
+                        histograms = [canvas.crop((left, top, right, bottom)).convert("L").histogram()
+                                      for canvas in (current_canvas, previous_canvas)]
+                        for side in (0, 1):
+                            if (max(histograms[side][168:]) >= .78 * tile * tile
+                                    and max(histograms[1 - side]) < .60 * tile * tile):
+                                rows = blank_rows[side]
+                                rows[top] = rows.get(top, 0) + region_histogram[255]
                     if region_ratio >= 0.035:
                         regions.append({
                             "x": round(left / target_width, 4),
@@ -1901,8 +1958,14 @@ def compare_visuals(current_filename: str, previous_filename: str | None) -> dic
                             "change_ratio": round(region_ratio, 4),
                         })
             regions.sort(key=lambda item: item["change_ratio"], reverse=True)
+            missing_media = any(
+                sum(rows.values()) >= .35 * changed_pixels and
+                any(b - a >= 3 * tile for a, b in zip(rows, list(rows)[1:]))
+                for rows in blank_rows
+            )
             return {
                 "available": True,
+                "possible_missing_media": missing_media,
                 "score": round(score, 4),
                 "ratio": round(ratio, 4),
                 "regions": regions[:8],
@@ -1911,6 +1974,9 @@ def compare_visuals(current_filename: str, previous_filename: str | None) -> dic
             }
     except Exception as exc:
         return {"available": False, "score": 0.0, "ratio": 0.0, "regions": [], "error": str(exc)[:200]}
+
+
+_comparison_image_lock = threading.Lock()
 
 
 def visual_comparison_image(previous_filename: str, current_filename: str, regions: list[dict] | None = None) -> dict | None:
@@ -1922,10 +1988,9 @@ def visual_comparison_image(previous_filename: str, current_filename: str, regio
             path = Path(filename)
             if not path.is_absolute():
                 path = SNAPSHOT_DIR / path
-            return Image.open(path).convert("RGB")
+            with _comparison_image_lock, Image.open(path) as source:
+                return crop(source).convert("RGB")
 
-        previous = open_image(previous_filename)
-        current = open_image(current_filename)
         region = (regions or [{}])[0] if regions else {}
 
         def crop(image):
@@ -1943,8 +2008,8 @@ def visual_comparison_image(previous_filename: str, current_filename: str, regio
             image.thumbnail((700, 900))
             return image
 
-        previous = crop(previous)
-        current = crop(current)
+        previous = open_image(previous_filename)
+        current = open_image(current_filename)
         panel_width = max(previous.width, current.width)
         panel_height = max(previous.height, current.height)
         sheet = Image.new("RGB", (panel_width * 2 + 24, panel_height + 48), "white")
@@ -1981,13 +2046,30 @@ def _meaningful_lines(text: str) -> list[str]:
     return result
 
 
+def _comparison_copy(text: str) -> str:
+    # Countdown widgets sometimes repeat the banner as an accessible label
+    # followed by a machine timestamp. Keep the actual offer, including its
+    # amount, whether the widget hydrated or only static HTML was rendered.
+    text = without_consent_text(text)
+    text = re.sub(
+        r"(?im)^(?:\d{1,3}\n){1,3}days?\n(?:\d{1,2}\n){1,2}hours?\n"
+        r"(?:\d{1,2}\n){1,2}min(?:ute)?s?\n(?:\d{1,2}\n){1,2}sec(?:ond)?s?\n?",
+        "", text,
+    )
+    text = re.sub(
+        r"(?im)[ \t]+days?,\s*hours?,\s*min(?:ute)?s?,\s*sec(?:ond)?s?:\s*\d{4}-\d\d-\d\dT[\d:]+Z?[ \t]*$",
+        "", text,
+    )
+    return re.sub(r"(?m)^([^\n]{12,260})\n(?:\1\n)+", r"\1\n", text)
+
+
 def analyze_change(current: dict, previous: dict | None) -> tuple[float, str, list[dict]]:
-    current_text = current.get("text", "")
+    current_text = _comparison_copy(current.get("text") or "")
     current_title = current.get("title", "")
     if not previous:
         return 0.0, "已保存基线快照，后续快照将与其比较。", []
 
-    previous_text = previous.get("text_excerpt") or ""
+    previous_text = _comparison_copy(previous.get("text_excerpt") or "")
     previous_title = previous.get("title") or ""
     changes: list[dict] = []
     if previous_title and current_title and previous_title != current_title:

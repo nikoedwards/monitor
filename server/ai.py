@@ -617,6 +617,8 @@ WEB_ANALYSIS_PROMPT = """分析范围：{start} 至 {end}
 {events}
 
 后续图片按候选事件顺序提供，每张图左侧为 BEFORE、右侧为 AFTER，通常已裁剪到变化最明显的区域。
+隐私提示、重复浮层、倒计时和渲染差异不属于业务变化。visual_exclusion 非空时只使用独立可确认的正文变化。
+未在局部截图中看到横幅不能证明它被移除。仅有文案时隐时现、重复曝光或截图遮挡时，不推断促销上下线、间歇投放或 A/B 测试，不列为重大事件或商业信号。证据不足时返回空列表。
 """
 
 WEB_ANALYSIS_FORMAT = """
@@ -635,7 +637,7 @@ WEB_ANALYSIS_FORMAT = """
 - 截图与文本证据冲突时，明确写入 caveats，不要自行补全。
 - 不要声称无法从截图确认的价格、日期、功能或因果关系。
 - 摘要最多 180 字，每个列表最多 3 条，每条证据用一句短句概括，不逐字引用页面文案。
-- business_signals 使用“可能、显示出、值得关注”等审慎措辞。
+- business_signals 仅列出有直接业务证据支持的发现，允许为空。
 """
 
 
@@ -650,6 +652,7 @@ def analyze_web_snapshots(conn: sqlite3.Connection, events: list[dict], context:
             "date": event.get("date"),
             "page": event.get("page"),
             "visual_score": event.get("visual_score"),
+            "visual_exclusion": event.get("visual_exclusion"),
             "text_score": event.get("text_score"),
             "text_changes": event.get("text_changes") or [],
         })
