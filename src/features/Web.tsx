@@ -422,8 +422,8 @@ function SnapshotViewer({
       )}
       <div className="text-[12px] flex flex-wrap gap-x-3 gap-y-1" style={{ color: "var(--mute)" }}>
         <span>{fmtDateTime(snapshot.created_at)}</span>
-        <span title={snapshot.visual_exclusion}>{snapshot.visual_exclusion ? "仅比较文字" : "视觉变化 " + percent(snapshot.visual_change_score)}</span>
-        <span>文本变化 {percent(snapshot.change_score)}</span>
+        <span title={snapshot.visual_exclusion}>{snapshot.text_exclusion ? "未计入变化" : snapshot.visual_exclusion ? "仅比较文字" : "视觉变化 " + percent(snapshot.visual_change_score)}</span>
+        <span>{snapshot.text_exclusion || "文本变化 " + percent(snapshot.change_score)}</span>
         <a href={snapshot.final_url || snapshot.url} target="_blank" rel="noreferrer" className="hover:underline">访问当前网页</a>
       </div>
     </div>
@@ -637,10 +637,10 @@ function SnapshotTimeline({ snapshots, loading, brandId, monitorId, rangeText }:
                     <span className="text-[12px]" style={{ color: "var(--mute)" }}>{fmtDate(snapshot.snapshot_date)}</span>
                     {snapshot.has_meaningful_change
                       ? <Badge tone="negative">变化 {percent(snapshot.effective_change_score)}</Badge>
-                      : <Badge tone="neutral">{snapshot.visual_exclusion ? "仅比较文字" : "无明显变化"}</Badge>}
+                      : <Badge tone="neutral">{snapshot.text_exclusion ? "未计入变化" : snapshot.visual_exclusion ? "仅比较文字" : "无明显变化"}</Badge>}
                   </div>
                   <div className="text-[12px] truncate mt-1" style={{ color: "var(--body)" }}>{snapshot.page_path}</div>
-                  <div className="text-[11px] mt-1" style={{ color: "var(--mute)" }}>{snapshot.visual_exclusion || "视觉 " + percent(snapshot.visual_change_score)} · 文本 {percent(snapshot.change_score)}</div>
+                  <div className="text-[11px] mt-1" style={{ color: "var(--mute)" }}>{snapshot.text_exclusion || <>{snapshot.visual_exclusion || "视觉 " + percent(snapshot.visual_change_score)} · 文本 {percent(snapshot.change_score)}</>}</div>
                 </div>
               </button>
               <button

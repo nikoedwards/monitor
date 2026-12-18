@@ -63,7 +63,7 @@ _manual_worker_running = False
 DEFAULT_INTERVAL_MINUTES = 1440
 VISUAL_CHANGE_THRESHOLD = 0.025
 TEXT_CHANGE_THRESHOLD = 0.15
-WEB_ANALYSIS_VERSION = 2
+WEB_ANALYSIS_VERSION = 3
 SNAPSHOT_RETRY_DELAYS_MINUTES = (10, 30, 60, 180)
 SNAPSHOT_RESOURCE_RETRY_MINUTES = SNAPSHOT_RETRY_DELAYS_MINUTES[0]
 SNAPSHOT_RECOVERY_RETRY_MINUTES = 360
@@ -203,6 +203,8 @@ def snapshot_to_dict(row: sqlite3.Row | dict) -> dict:
         )
     if reason:
         item.update(visual_exclusion=reason, visual_change_score=None, visual_change_ratio=None, visual_regions=[])
+    if raw.get("text_exclusion"):
+        item.update(text_exclusion=raw["text_exclusion"], change_score=None, changes=[])
     item["capture_method"] = raw.get("method")
     item["archive_self_contained"] = bool((raw.get("archive") or {}).get("self_contained"))
     item["screenshot_url"] = f"/snapshots/{item['screenshot_path']}" if item.get("screenshot_path") else ""
@@ -232,7 +234,7 @@ def _refresh_snapshot_text_analysis(item: dict) -> dict:
         if previous_id and previous_screenshot and item.get("screenshot_path")
         else ""
     )
-    if previous_id:
+    if previous_id and not item.get("text_exclusion"):
         text_score, summary, changes = analyze_change(
             {
                 "title": item.get("title") or "",
@@ -264,10 +266,25 @@ def _effective_score(snapshot: dict) -> float:
     return round(max(float(snapshot.get("change_score") or 0), float(snapshot.get("visual_change_score") or 0)), 4)
 
 
+_OFFER_AMOUNT = re.compile(r"[$€£¥]\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*%")
+
+
+def _replaced_offer(changes: list[dict]) -> bool:
+    # Require amounts on both sides. A disappearing banner isn't a new deal.
+    amounts = {"added": set(), "removed": set()}
+    for change in changes:
+        kind = change.get("type")
+        if kind in amounts:
+            amounts[kind].update(value.replace(" ", "") for value in _OFFER_AMOUNT.findall(change.get("text") or ""))
+    old, new = amounts["removed"], amounts["added"]
+    return bool(old - new and new - old)
+
+
 def _has_meaningful_change(snapshot: dict) -> bool:
     return (
         float(snapshot.get("visual_change_score") or 0) >= VISUAL_CHANGE_THRESHOLD
         or float(snapshot.get("change_score") or 0) >= TEXT_CHANGE_THRESHOLD
+        or (bool(snapshot.get("visual_exclusion")) and _replaced_offer(snapshot.get("changes") or []))
     )
 
 
@@ -401,6 +418,8 @@ def _reuse_recent_shared_capture(
         capture_meta["method"] = "shared_recent_capture"
         # Exclusion belongs to the source monitor's comparison, not the image.
         capture_meta.pop("visual_exclusion", None)
+        capture_meta.pop("text_exclusion", None)
+        capture_meta.pop("offer_replaced", None)
         capture_meta["shared_source_snapshot_id"] = candidate["id"]
         archive_meta = capture_meta.setdefault("archive", {})
         archive_meta["archive_size"] = archive_target.stat().st_size
@@ -430,6 +449,12 @@ def compare_capture(current, previous, capture_meta, screenshot, *, stored_visua
         reason = "多处图片区域空白，可能尚未加载"
     if reason:
         capture_meta["visual_exclusion"] = reason
+        lengths = [len((v or "").strip()[:20000]) for v in (current["text"], previous.get("text_excerpt"))]
+        if max(lengths) >= 1000 and min(lengths) < max(lengths) * .05:
+            capture_meta["text_exclusion"] = "一侧正文几乎为空"
+            return None, f"{reason}，且一侧正文几乎为空，本次不计入变化。", [], {}
+        if _replaced_offer(changes):
+            capture_meta["offer_replaced"] = True
         summary += f" {reason}，本次仅比较文字。"
         visual = {}
     if visual.get("available"):
@@ -768,7 +793,8 @@ def _period_stats(snapshots: list[dict], start: str, end: str) -> dict:
         "end_date": end,
         "range_days": range_days,
         "total_snapshots": len(snapshots),
-        "excluded_visuals": sum(bool(snapshot.get("visual_exclusion")) for snapshot in snapshots),
+        "excluded_visuals": sum(bool(s.get("visual_exclusion")) and not s.get("text_exclusion") for s in snapshots),
+        "incomplete_captures": sum(bool(s.get("text_exclusion")) for s in snapshots),
         "changed": len(changed),
         "changed_days": len(changed_dates),
         "change_day_rate": round(len(changed_dates) / max(range_days, 1), 4),
@@ -1194,6 +1220,9 @@ def _generate_snapshot_analysis(conn: sqlite3.Connection, brand_id: str | None, 
     if summary["excluded_visuals"]:
         result.setdefault("caveats", []).append(
             f"有 {summary['excluded_visuals']} 次对比因浮层遮挡或页面渲染差异，仅采用文字证据。")
+    if summary["incomplete_captures"]:
+        result.setdefault("caveats", []).append(
+            f"有 {summary['incomplete_captures']} 次对比正文不完整，未计入有效变化。")
     result["analysis_version"] = WEB_ANALYSIS_VERSION
     analysis_id = new_id()
     created_at = utc_now()

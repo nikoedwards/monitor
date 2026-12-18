@@ -25,7 +25,9 @@ def rescore(conn):
         meta = json.loads(row.get("raw_json") or "{}")
         if previous and (previous["monitor_id"], previous["page_key"]) != (row["monitor_id"], row["page_key"]):
             previous = None
-        if meta.get("comparison_version") == web.WEB_ANALYSIS_VERSION:
+        if meta.get("comparison_version") == web.WEB_ANALYSIS_VERSION or (
+            meta.get("comparison_version") == 2 and web.WEB_ANALYSIS_VERSION == 3 and not meta.get("visual_exclusion")
+        ):
             counts["already_current"] += 1
             previous = row
             continue
@@ -41,10 +43,14 @@ def rescore(conn):
         stored = dict(available=True, score=row["visual_change_score"] or 0,
                       ratio=row["visual_change_ratio"] or 0, regions=json.loads(row["visual_regions_json"] or "[]"))
         meta.pop("visual_exclusion", None)
+        meta.pop("text_exclusion", None)
+        meta.pop("offer_replaced", None)
         text, summary, changes, visual = web.compare_capture(current, previous, meta, name, stored_visual=stored)
         if visual is stored:
             counts["retained_visual"] += 1
-        if meta.get("visual_exclusion"):
+        if meta.get("text_exclusion"):
+            counts["incomplete"] += 1
+        elif meta.get("visual_exclusion"):
             counts["text_only"] += 1
         meta["comparison_version"] = web.WEB_ANALYSIS_VERSION
         # Leave source text, timestamps, screenshots and archives untouched.

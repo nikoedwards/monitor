@@ -132,7 +132,8 @@ def _brand_snapshot(conn: sqlite3.Connection, brand_id: str | None, start: str, 
     web_changed = conn.execute(
         "SELECT COUNT(*) AS c FROM web_snapshots WHERE (? IS NULL OR brand_id = ?) "
         "AND snapshot_date >= ? AND snapshot_date <= ? "
-        "AND (change_score >= 0.15 OR visual_change_score >= 0.025)",
+        "AND (change_score >= 0.15 OR visual_change_score >= 0.025 "
+        "OR CASE WHEN json_valid(raw_json) THEN json_extract(raw_json, '$.offer_replaced') = 1 END)",
         (brand_id, brand_id, start, end),
     ).fetchone()["c"]
     return {"records_total": len(records), "voc_total": len(voc), "voc_negative": negative, "marketing_total": len(marketing), "sales_revenue": round(sales["revenue"], 2), "sales_units": sales["units"], "web_changes": web_changed}

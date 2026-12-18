@@ -604,8 +604,9 @@ export interface WebSnapshot {
   archive_size?: number;
   archive_self_contained?: boolean;
   capture_method?: string;
-  change_score?: number;
+  change_score?: number | null;
   visual_change_score?: number | null;
+  text_exclusion?: string;
   visual_change_ratio?: number | null;
   visual_exclusion?: string;
   effective_change_score?: number;

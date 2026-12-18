@@ -144,6 +144,17 @@ class SnapshotAnalysisCacheTests(unittest.TestCase):
 
 
 class TextDiffTests(unittest.TestCase):
+    def test_covered_image_requires_independent_text_evidence(self):
+        base = "".join(f"More about our products and services {i}\n" for i in range(80))
+        prev = {"text_excerpt": base + "Preorder the recorder and save $20", "raw_json": "{}"}
+        for new, meaningful in [(base, False), (base + "Holiday Sale: Save up to 20%", True), ("Loading", False)]:
+            meta = {"script_execution_disabled": True}
+            score, _, changes, _ = web_domain.compare_capture({"text": new}, prev, meta, "now.png")
+            self.assertEqual(web_domain._has_meaningful_change(
+                {"visual_exclusion": meta.get("visual_exclusion"), "changes": changes, "change_score": score}
+            ), meaningful)
+            self.assertEqual(bool(meta.get("text_exclusion")), new == "Loading")
+
     def test_consent_block_and_duplicate_countdown_do_not_change_the_offer(self):
         offer = "Holiday Sale: Save up to 20%"
         notice = "We Value Your Privacy\nWe use cookies to improve your experience.\nCookie Settings\nAccept All"
