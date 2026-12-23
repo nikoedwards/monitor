@@ -23,8 +23,23 @@ curl --max-time 4 -s -o /dev/null -w 'local=%{http_code} time=%{time_total}\n' h
 timeout 10 docker logs --timestamps --tail 2500 --since 45m "$cid" 2>&1 | python3 -c '
 import sys,re
 for line in sys.stdin:
-    m=re.search(r"Browser collector (?:start kind=(?:instagram|meta_ads) available_mb=[0-9]+ timeout=[0-9]+|finish kind=(?:instagram|meta_ads) pid=[0-9]+ elapsed=[.0-9]+s peak_group_rss_mb=[0-9]+ exit=[0-9-]+)|Snapshot (?:start |finish |deferred )|Pausing scheduled work|Resuming scheduled work after [.0-9]+s|Application startup complete|Scheduler monitor-[a-z-]+ held for [0-9]+s|AI background (submitted|finished)|(?:Browser collector )?(?:[a-zA-Z]+Error:|database is locked|memory reserve below [0-9]+ MiB)",line)
+    m=re.search(r"Browser collector (?:stopped: (?:sustained I/O or memory pressure|memory reserve below [0-9]+ MiB)|start kind=(?:instagram|meta_ads|hiring) available_mb=[0-9]+ timeout=[0-9]+|finish kind=(?:instagram|meta_ads|hiring) pid=[0-9]+ elapsed=[.0-9]+s peak_group_rss_mb=[0-9]+ exit=[0-9-]+)|Snapshot (?:start |finish |deferred )|Pausing scheduled work|Resuming scheduled work after [.0-9]+s|Application startup complete|Scheduler monitor-[a-z-]+ held for [0-9]+s|AI background (submitted|finished)|(?:Browser collector )?(?:[a-zA-Z]+Error:|database is locked|memory reserve below [0-9]+ MiB)",line)
     if m: print(line[:19],m.group(0))
 '
 cat "$cg/memory.peak" || true
 stat -c '%s' /opt/monitor/data/monitor.db
+# Correlate the two stalls with render completion without exposing any rows.
+timeout 5 python3 - <<'PY'
+import sqlite3
+with sqlite3.connect('file:/opt/monitor/data/monitor.db?mode=ro', uri=True, timeout=1) as db:
+    db.execute("PRAGMA query_only=1")
+    for start, end in [('03:43:00','03:45:55'), ('03:46:00','03:49:40')]:
+        matched = db.execute("""
+            select exists(select 1 from (
+                select last_attempt_at as t from linkedin_profiles
+                union all select last_collect_at from links where dimension='hiring'
+                union all select last_seen from job_postings where platform='linkedin'
+            ) where datetime(t) between datetime(?) and datetime(?))
+        """, ('2026-12-23 '+start,'2026-12-23 '+end)).fetchone()[0]
+        print("hiring timing overlap", start, bool(matched))
+PY
