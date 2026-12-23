@@ -47,7 +47,7 @@ jobs:
             -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$tmp/known_hosts"
             -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=6)
           if [[ "$MODE" == resources ]]; then
-            ssh "${ssh_args[@]}" "root@$SSH_HOST" 'timeout 35 nice -n 15 python3 -' < tools/check_daily_gaps.py
+            ssh "${ssh_args[@]}" "root@$SSH_HOST" 'cid=$(docker ps -q --filter label=com.docker.compose.service=monitor); test -n "$cid" && docker exec -i -w /app "$cid" timeout 185 python -' < tools/compare_feeds.py
             exit 0
           fi
           ssh "${ssh_args[@]}" "root@$SSH_HOST" 'free -m; df -h /opt/monitor; docker stats --no-stream --format "{{.Name}} {{.MemUsage}} {{.PIDs}}"'
