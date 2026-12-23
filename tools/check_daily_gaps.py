@@ -130,4 +130,12 @@ for src in ('google_news','reddit_search','meta_ads'):
     current=[v for k,v in live.items() if k[0]==src]
     emit('after_schedule',src,dict(Counter(job_state(r) for r in current if when(r['last_collect_at'])>=datetime.fromisoformat(day+' 05:11:00'))))
     emit('new_in_window',src,n("select count(*) from records where source_id=? and occurred_at>=? and occurred_at<? and datetime(occurred_at)>=? and datetime(occurred_at)<? and datetime(created_at)>=?",(src,day,'2026-12-24',day+' 00:45:00',day+' 04:07:00',day+' 03:00:00')))
+matched=Counter()
+keys=set()
+for r in db.execute("select source_id,external_id,datetime(occurred_at) as pub,datetime(created_at) as stored from records indexed by idx_records_occurred where occurred_at>=? and occurred_at<? and source_id in ('google_news','reddit_search') and datetime(occurred_at)>=? and datetime(occurred_at)<?",(day,'2026-12-24',day+' 00:45:00',day+' 04:07:00')):
+    pub=r['pub'][11:19]
+    section='before' if pub<'01:00:00' else 'offline' if pub<'03:00:00' else 'before_first_retry' if pub<'03:41:00' else 'short_stall' if '03:43:00'<=pub<'03:49:00' or '04:05:00'<=pub<'04:07:00' else 'between'
+    matched[r['source_id'],section,period(r['stored'])]+=1
+    keys.add((r['source_id'],r['external_id']))
+emit('intervals',dict(matched),'distinct',len(keys))
 emit('done')
