@@ -125,8 +125,12 @@ def query_records(conn: sqlite3.Connection, filters: dict, limit: int = 200, *,
     if review_queue:
         where += (" AND " if where else " WHERE ") + "source_id = 'reddit_search'"
     requested = max(1, min(limit, 1000))
+    # Match the day-range index, preserving timestamp order within each day.
+    order = "occurred_at DESC"
+    if filters.get("brand_id") and not review_queue:
+        order = "substr(occurred_at, 1, 10) DESC, occurred_at DESC"
     rows = conn.execute(
-        f"SELECT * FROM records{where} ORDER BY occurred_at DESC",
+        f"SELECT * FROM records{where} ORDER BY {order}",
         params,
     )
     records: list[dict] = []

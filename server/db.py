@@ -673,6 +673,16 @@ CREATE INDEX IF NOT EXISTS idx_records_brand ON records(brand_id);
 CREATE INDEX IF NOT EXISTS idx_records_dimension ON records(dimension, channel);
 CREATE INDEX IF NOT EXISTS idx_records_occurred ON records(occurred_at);
 CREATE INDEX IF NOT EXISTS idx_records_source ON records(source_id);
+-- New keys are non-unique so historical duplicates remain readable.
+CREATE INDEX IF NOT EXISTS idx_records_dedupe ON records(source_id, external_id)
+  WHERE external_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_records_brand_day ON records(brand_id, substr(occurred_at, 1, 10) DESC, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_records_app_history ON records(brand_id, occurred_at)
+  WHERE data_type = 'app_metric';
+CREATE INDEX IF NOT EXISTS idx_records_reddit_review ON records(brand_id, occurred_at DESC)
+  WHERE source_id = 'reddit_search';
+CREATE INDEX IF NOT EXISTS idx_records_creator_review ON records(occurred_at DESC, id)
+  WHERE channel = 'creators';
 CREATE INDEX IF NOT EXISTS idx_ad_entities_brand ON ad_entities(brand_id, platform, last_seen_at);
 CREATE INDEX IF NOT EXISTS idx_ad_entities_status ON ad_entities(brand_id, active_status);
 CREATE INDEX IF NOT EXISTS idx_ad_snapshots_entity ON ad_snapshots(entity_id, observed_date);

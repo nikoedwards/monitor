@@ -6,6 +6,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
+from .background_pressure import wait_for_capacity
 from .browser_jobs import meta_retry_interval
 from .config import (
     SCHEDULER_ENABLED,
@@ -71,6 +72,7 @@ def _run_due_collections(*, social_only: bool = False) -> None:
         if (spec.id == "social_accounts") != social_only or spec.collect is None or spec.status != "ready":
             continue
         for brand in brands:
+            wait_for_capacity()
             try:
                 with db() as conn:
                     if not _collector_is_due(conn, spec.id, brand["id"], spec.cadence, datetime.now(timezone.utc)):
@@ -93,6 +95,7 @@ def _run_due_sales() -> None:
     with db() as conn:
         brands = [dict(r) for r in conn.execute("SELECT * FROM brands").fetchall()]
     for brand in brands:
+        wait_for_capacity()
         # Only run when the brand has an active automated sales link due today.
         with db() as conn:
             due = conn.execute(
@@ -127,6 +130,7 @@ def _run_due_hiring() -> None:
     with db() as conn:
         brands = [dict(r) for r in conn.execute("SELECT * FROM brands").fetchall()]
     for brand in brands:
+        wait_for_capacity()
         with db() as conn:
             due_links = conn.execute(
                 """
@@ -233,6 +237,7 @@ def _sales_review_loop() -> None:
             for source_id in ("dtc_reviews", "amazon_reviews"):
                 spec = get_spec(source_id)
                 for brand in brands:
+                    wait_for_capacity()
                     try:
                         with db() as conn:
                             if _collector_is_due(conn, source_id, brand["id"], spec.cadence, datetime.now(timezone.utc)):
@@ -261,6 +266,7 @@ def _collection_loop() -> None:
             _run_due_collections()
             _run_due_sales()
             _run_due_hiring()
+            wait_for_capacity()
             _run_due_market_share_snapshots()
         except Exception:
             logger.exception("Collection scheduler cycle failed")
@@ -271,6 +277,7 @@ def _web_snapshot_loop() -> None:
     """Poll webpage work independently so slow collectors cannot delay retries."""
     while True:
         try:
+            wait_for_capacity()
             _run_due_web_snapshots()
         except Exception:
             logger.exception("Web snapshot scheduler cycle failed")
@@ -286,6 +293,7 @@ def _voice_summary_loop() -> None:
             with db() as conn:
                 brands = conn.execute("SELECT id FROM brands").fetchall() if ai.is_configured(conn) else []
             for brand in brands:
+                wait_for_capacity()
                 try:
                     with db() as conn:
                         prepare_voice_summaries(conn, brand["id"])
@@ -302,6 +310,7 @@ def _reddit_review_loop() -> None:
     while True:
         completed = 0
         try:
+            wait_for_capacity()
             with db() as conn:
                 completed = review_batch(conn)
         except Exception:
@@ -347,6 +356,7 @@ def _prepare_dashboard_summaries(conn) -> None:
         ])
 
     for read, scope in tasks:
+        wait_for_capacity()
         if weekly_summary_window()[1] != end:
             break
         try:
@@ -394,6 +404,10 @@ def start_scheduler() -> None:
         # Frequent releases must still let the small, resumable Reddit queue advance.
         if target in (_reddit_review_loop, review_loop):
             delay = min(delay, 5)
+        elif delay > 0:
+            # Separate independent heavy readers from the first collection burst.
+            delay += {_sales_review_loop: 15, _voice_summary_loop: 30,
+                       _dashboard_summary_loop: 60}.get(target, 0)
         if delay > 0:
             logger.warning(
                 "Scheduler %s held for %ss after startup",
