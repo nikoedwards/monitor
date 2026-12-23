@@ -126,4 +126,8 @@ for key,cond in [('all','1=1'),('empty',empty_cond)]:
             emit('empty_with_value_yesterday',sum(n('select exists(select 1 from sales_metrics s where s.link_id=? and s.snapshot_date=? and not ('+empty_cond+'))',(r['link_id'],prev)) for r in dates))
 for src in ['google_news','reddit_search']:
     emit('content_spans_gap',src,sum(n("""select exists(select 1 from records where brand_id=? and source_id=? and occurred_at>=? and occurred_at<? and datetime(created_at)>=?)""",(b,src,prev,day+'T01:00:00',cut)) for b in brands))
+for src in ('google_news','reddit_search','meta_ads'):
+    current=[v for k,v in live.items() if k[0]==src]
+    emit('after_schedule',src,dict(Counter(job_state(r) for r in current if when(r['last_collect_at'])>=datetime.fromisoformat(day+' 05:11:00'))))
+    emit('new_in_window',src,n("select count(*) from records where source_id=? and occurred_at>=? and occurred_at<? and datetime(occurred_at)>=? and datetime(occurred_at)<? and datetime(created_at)>=?",(src,day,'2026-12-24',day+' 00:45:00',day+' 04:07:00',day+' 03:00:00')))
 emit('done')
