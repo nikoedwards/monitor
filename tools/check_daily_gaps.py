@@ -104,4 +104,26 @@ for m in db.execute("select * from web_monitors where status='active'"):
         for path in row:
             if not path or not (root/'data/snapshots'/Path(path).name).is_file():web['missing_file']+=1
 emit('snapshot_gaps',dict(web))
+def period(ts):
+    if not ts:return 'never'
+    val=when(ts)+timedelta(hours=8)
+    if val.date().isoformat()!=day:return val.date().isoformat()
+    return val.strftime('%H:%M')
+for src in ['google_news','reddit_search','meta_ads','google_ads','app_store_reviews','google_play_reviews','amazon_reviews','x_search']:
+    def summary(h):
+        ts=sorted(period(v['last_collect_at']) for k,v in h.items() if k[0]==src)
+        return (ts[0],ts[-1]) if ts else None
+    emit('timing',src,[summary(h) for h in history+[live]])
+emit('meta_history',[(r[0],r[1]) for r in db.execute("""select s.observed_date,count(distinct s.brand_id) from ad_snapshots s join ad_entities e on e.id=s.entity_id where e.source_id='meta_ads' and s.observed_date>='2026-12-16' group by s.observed_date order by 1 desc limit 5""")])
+emit('meta_error_types',dict(Counter(next((tag for tag in ('available memory','stopped','cooling down','busy','pressure','interrupted','exceeded') if tag in (v['last_error'] or '')),'other') for k,v in live.items() if k[0]=='meta_ads')))
+empty_cond="coalesce(s.price,s.rating,s.review_count,s.rank,s.bsr,s.units_est,s.revenue_est,s.in_stock,s.category_rank,s.subcategory_rank) is null"
+for key,cond in [('all','1=1'),('empty',empty_cond)]:
+    dates=list(db.execute("select s.created_at, l.last_status,l.last_error,l.channel,s.link_id from sales_metrics s join sales_listings l on l.id=s.link_id join links a on a.id=l.link_id where s.snapshot_date=? and l.status='active' and l.monitor=1 and a.status='active' and "+cond,(day,)))
+    if dates:
+        emit('sales_timing',key,period(min(r[0] for r in dates)),period(max(r[0] for r in dates)))
+        if key=='empty':
+            emit('empty_reason',dict(Counter((job_state(r),r['channel'] if r['channel'] in ('dtc','amazon') else 'other') for r in dates)))
+            emit('empty_with_value_yesterday',sum(n('select exists(select 1 from sales_metrics s where s.link_id=? and s.snapshot_date=? and not ('+empty_cond+'))',(r['link_id'],prev)) for r in dates))
+for src in ['google_news','reddit_search']:
+    emit('content_spans_gap',src,sum(n("""select exists(select 1 from records where brand_id=? and source_id=? and occurred_at>=? and occurred_at<? and datetime(created_at)>=?)""",(b,src,prev,day+'T01:00:00',cut)) for b in brands))
 emit('done')
