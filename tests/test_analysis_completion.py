@@ -7,7 +7,7 @@ from pathlib import Path
 
 from server import analysis_jobs, ai
 from server.db import SCHEMA
-from server.domains.content import marketing_overview_summary
+from server.domains.content import _MARKETING_REPORT_PREFIX, marketing_overview_summary
 
 
 class CompletionTests(unittest.IsolatedAsyncioTestCase):
@@ -17,7 +17,7 @@ class CompletionTests(unittest.IsolatedAsyncioTestCase):
             conn = sqlite3.connect(path, isolation_level=None)
             conn.row_factory = sqlite3.Row
             conn.executescript(SCHEMA)
-            key = "marketing-overview:v3:b|2026-11-24|2026-11-29"
+            key = _MARKETING_REPORT_PREFIX + "b|2026-11-24|2026-11-29"
             def work(worker):
                 report = {"mode": "ai", "summary": "本次报告"}
                 ai.put_cached_summary(worker, key, report)

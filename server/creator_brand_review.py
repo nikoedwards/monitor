@@ -5,6 +5,7 @@ import time
 
 from . import ai
 from .brand_identity import PROFILES, official_creator_scope, official_record, content_text, identity_level, profile
+from .background_pressure import wait_for_capacity
 from .db import db
 
 logger = logging.getLogger(__name__)
@@ -97,6 +98,7 @@ def review_batch(conn, limit=16):
 def review_loop():
     while True:
         try:
+            wait_for_capacity()
             with db() as conn:
                 completed = review_batch(conn)
         except Exception:

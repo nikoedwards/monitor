@@ -81,6 +81,72 @@ def _record_is_relevant(row: sqlite3.Row, brand_name: str, raw: dict) -> bool:
     return reddit_search_record_is_relevant(record, brand_name)
 
 
+class _AppSignals:
+    """Accumulate one market without retaining every review or its raw payload."""
+
+    def __init__(self):
+        self.app_reviews = 0
+        self.explicit_downloads_by_app: dict[str, float] = defaultdict(float)
+        self.app_ratings_by_app: dict[str, float] = defaultdict(float)
+        self.app_evidence_by_app: set[str] = set()
+        self.app_data_updated_at = ""
+        self.latest_app_metrics: dict[str, tuple[str, int, dict]] = {}
+
+    def add(self, row, metrics, raw, *, regional: bool) -> None:
+        dimension = (row["dimension"] or "").lower()
+        platform = (row["platform"] or "").lower()
+        source_id = (row["source_id"] or "").lower()
+        data_type = (row["data_type"] or "").lower()
+        # A Play download bucket is descriptive only. A bucket-only snapshot
+        # must not displace a previously observed rating in the share model.
+        if platform == "google_play" and "downloads_lower_bound" in metrics and metrics.get("rating_count") is None and not any(k in metrics for k in DOWNLOAD_KEYS):
+            return
+        # Play exposes a global cumulative rating count even on localized
+        # storefronts. Do not present it as ratings from a single country.
+        if regional and platform == "google_play" and data_type == "app_metric":
+            return
+        self.app_data_updated_at = max(self.app_data_updated_at, str(row["occurred_at"] or ""))
+        is_review_record = data_type != "app_metric" and (
+            dimension == "voc" or "review" in source_id or "review" in data_type
+        )
+        self.app_reviews += 1 if is_review_record else 0
+        identity = app_id(platform, row["url"], raw)
+        scope = "global" if platform == "google_play" else str(row["region"] or "")
+        app_key = f"{platform}:{identity}:{scope}" if identity else str(row["link_id"] or source_id or platform or "app")
+        self.app_evidence_by_app.add(str(row["link_id"] or row["id"]))
+        if data_type == "app_metric":
+            # Use the latest observation, including legitimate decreases;
+            # configured/automatic links and localized Play pages share a key.
+            order = (str(row["occurred_at"] or ""), int(row["region"] == "US"))
+            previous = self.latest_app_metrics.get(app_key)
+            if previous is None or order >= previous[:2]:
+                self.latest_app_metrics[app_key] = (*order, metrics)
+            return
+        rating_count = _number(metrics.get("rating_count"))
+        self.explicit_downloads_by_app[app_key] = max(
+            self.explicit_downloads_by_app[app_key], _first_metric(metrics, DOWNLOAD_KEYS)
+        )
+        self.app_ratings_by_app[app_key] = max(
+            self.app_ratings_by_app[app_key], rating_count
+        )
+
+    def result(self) -> dict:
+        for app_key, (_, _, metrics) in self.latest_app_metrics.items():
+            self.app_evidence_by_app.add(app_key)
+            rating_count = _number(metrics.get("rating_count"))
+            self.app_ratings_by_app[app_key] = rating_count
+            self.explicit_downloads_by_app[app_key] = _first_metric(metrics, DOWNLOAD_KEYS)
+
+        known_app_ratings = sum(self.app_ratings_by_app.values())
+        return {
+            "app_reviews": round(max(float(self.app_reviews), known_app_ratings)),
+            "app_rating_count_observed": bool(known_app_ratings),
+            "app_downloads": round(sum(self.explicit_downloads_by_app.values())),
+            "app_evidence_count": len(self.app_evidence_by_app),
+            "app_data_updated_at": self.app_data_updated_at or None,
+        }
+
+
 def _record_signals(
     conn: sqlite3.Connection,
     brand: sqlite3.Row,
@@ -90,6 +156,19 @@ def _record_signals(
     *,
     include_engagement: bool = False,
 ) -> dict:
+    return _signals_by_country(conn, brand, start, end, country, include_engagement=include_engagement)[country]
+
+
+def _signals_by_country(
+    conn: sqlite3.Connection, brand: sqlite3.Row, start: str, end: str, country: str,
+    *, include_engagement: bool = False, regions: tuple[str, ...] = (),
+) -> dict[str, dict]:
+    # A live query requests one scope. Scheduled snapshots fan out the same
+    # ordered stream to global and regional aggregates, including empty ones.
+    totals = {key: _AppSignals() for key in (country, *regions)}
+    allowed_apps = configured_app_ids(conn, brand["id"])
+    excluded_app_records = 0
+    engagement = 0.0
     country_filter = " AND UPPER(COALESCE(region, '')) = ?" if country else ""
     params: list[str] = [brand["id"], start, end]
     if country:
@@ -100,23 +179,13 @@ def _record_signals(
     )
     rows = conn.execute(
         "SELECT id, source_id, link_id, data_type, dimension, channel, platform, title, body, url, region, occurred_at, "
-        "metrics_json, raw_json FROM records WHERE brand_id = ? "
+        "metrics_json, raw_json, UPPER(COALESCE(region, '')) AS country_key FROM records WHERE brand_id = ? "
         "AND substr(occurred_at, 1, 10) >= ? AND substr(occurred_at, 1, 10) <= ?"
         + country_filter
         + app_filter
-        + " ORDER BY occurred_at",
+        + " ORDER BY substr(occurred_at, 1, 10), occurred_at, rowid",
         params,
-    ).fetchall()
-
-    app_reviews = 0
-    engagement = 0.0
-    explicit_downloads_by_app: dict[str, float] = defaultdict(float)
-    app_ratings_by_app: dict[str, float] = defaultdict(float)
-    app_evidence_by_app: set[str] = set()
-    app_data_updated_at = ""
-    allowed_apps = configured_app_ids(conn, brand["id"])
-    excluded_app_records = 0
-    latest_app_metrics: dict[str, tuple[str, int, dict]] = {}
+    )
 
     for row in rows:
         metrics = _json_object(row["metrics_json"])
@@ -127,7 +196,6 @@ def _record_signals(
         if not _record_is_relevant(row, brand["name"], raw):
             continue
 
-        dimension = (row["dimension"] or "").lower()
         channel = (row["channel"] or "").lower()
         platform = (row["platform"] or "").lower()
         source_id = (row["source_id"] or "").lower()
@@ -144,55 +212,16 @@ def _record_signals(
             )
 
         if is_app:
-            # A Play download bucket is descriptive only. A bucket-only snapshot
-            # must not displace a previously observed rating in the share model.
-            if platform == "google_play" and "downloads_lower_bound" in metrics and metrics.get("rating_count") is None and not any(k in metrics for k in DOWNLOAD_KEYS):
-                continue
-            # Play exposes a global cumulative rating count even on localized
-            # storefronts. Do not present it as ratings from a single country.
-            if country and platform == "google_play" and data_type == "app_metric":
-                continue
-            app_data_updated_at = max(app_data_updated_at, str(row["occurred_at"] or ""))
-            is_review_record = data_type != "app_metric" and (
-                dimension == "voc" or "review" in source_id or "review" in data_type
-            )
-            app_reviews += 1 if is_review_record else 0
-            identity = app_id(platform, row["url"], raw)
-            scope = "global" if platform == "google_play" else str(row["region"] or "")
-            app_key = f"{platform}:{identity}:{scope}" if identity else str(row["link_id"] or source_id or platform or "app")
-            app_evidence_by_app.add(str(row["link_id"] or row["id"]))
-            if data_type == "app_metric":
-                # Use the latest observation, including legitimate decreases;
-                # configured/automatic links and localized Play pages share a key.
-                order = (str(row["occurred_at"] or ""), int(row["region"] == "US"))
-                previous = latest_app_metrics.get(app_key)
-                if previous is None or order >= previous[:2]:
-                    latest_app_metrics[app_key] = (*order, metrics)
-                continue
-            rating_count = _number(metrics.get("rating_count"))
-            explicit_downloads_by_app[app_key] = max(
-                explicit_downloads_by_app[app_key], _first_metric(metrics, DOWNLOAD_KEYS)
-            )
-            app_ratings_by_app[app_key] = max(
-                app_ratings_by_app[app_key], rating_count
-            )
+            totals[country].add(row, metrics, raw, regional=bool(country))
+            region = row["country_key"]
+            if region and region != country and region in totals:
+                totals[region].add(row, metrics, raw, regional=True)
 
-    for app_key, (_, _, metrics) in latest_app_metrics.items():
-        app_evidence_by_app.add(app_key)
-        rating_count = _number(metrics.get("rating_count"))
-        app_ratings_by_app[app_key] = rating_count
-        explicit_downloads_by_app[app_key] = _first_metric(metrics, DOWNLOAD_KEYS)
-
-    known_app_ratings = sum(app_ratings_by_app.values())
-    return {
-        "app_reviews": round(max(float(app_reviews), known_app_ratings)),
-        "app_rating_count_observed": bool(known_app_ratings),
-        "app_downloads": round(sum(explicit_downloads_by_app.values())),
-        "app_evidence_count": len(app_evidence_by_app),
-        "app_data_updated_at": app_data_updated_at or None,
-        "excluded_app_records": excluded_app_records,
-        **({"engagement": round(engagement)} if include_engagement else {}),
-    }
+    results = {key: value.result() for key, value in totals.items()}
+    results[country]["excluded_app_records"] = excluded_app_records
+    if include_engagement:
+        results[country]["engagement"] = round(engagement)
+    return results
 
 
 def _sales_signals(
@@ -325,13 +354,13 @@ def capture_market_share_snapshots(
         return 0
 
     ids = [row["id"] for row in brands]
-    countries = ["all", *_available_countries(conn, ids, "1970-01-01", day)]
+    regions = tuple(_available_countries(conn, ids, "1970-01-01", day))
     now = utc_now()
     changed = 0
-    for country in countries:
-        country_code = "" if country == "all" else country
-        for brand in brands:
-            signals = _record_signals(conn, brand, "1970-01-01", day, country_code)
+    for brand in brands:
+        by_country = _signals_by_country(conn, brand, "1970-01-01", day, "", regions=regions)
+        for code, signals in by_country.items():
+            country = code or "all"
             before = conn.total_changes
             conn.execute(
                 """

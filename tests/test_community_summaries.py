@@ -1,8 +1,11 @@
 import json
 import sqlite3
+import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
 from unittest.mock import patch
 
 from fastapi import FastAPI
@@ -73,6 +76,17 @@ class CommunitySummaryTests(unittest.TestCase):
     def test_independent_batches_overlap_and_shared_records_reuse_generation(self):
         entered = {rid: threading.Event() for rid in ("siri", "case")}
         release = threading.Event()
+        # Each concurrent request owns a connection, as it does in production.
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "community.db"
+        self.conn.commit()
+        with closing(sqlite3.connect(path)) as seed:
+            self.conn.backup(seed)
+            seed.execute("PRAGMA journal_mode=WAL")
+
+        def request(rid):
+            with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+                conn.row_factory = sqlite3.Row
+                return summarize_community_records(conn, [rid])
 
         def model(cfg, system, prompt):
             rid = json.loads(prompt)["posts"][0]["id"]
@@ -81,11 +95,11 @@ class CommunitySummaryTests(unittest.TestCase):
             return self.response(**{rid: "用户希望调整录音设置"})
 
         with patch("server.community_summaries.ai.call_llm", side_effect=model) as upstream, ThreadPoolExecutor(3) as pool:
-            first = pool.submit(summarize_community_records, self.conn, ["siri"])
+            first = pool.submit(request, "siri")
             try:
                 self.assertTrue(entered["siri"].wait(2))
-                duplicate = pool.submit(summarize_community_records, self.conn, ["siri"])
-                other = pool.submit(summarize_community_records, self.conn, ["case"])
+                duplicate = pool.submit(request, "siri")
+                other = pool.submit(request, "case")
                 self.assertTrue(entered["case"].wait(2))
             finally:
                 release.set()
