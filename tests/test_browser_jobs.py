@@ -197,6 +197,15 @@ class MetaBrowserBudgetTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("MONITOR_TEST_BROWSER_RUNTIME") == "1", "Opt-in production Chromium runtime")
 class BrowserRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        # The CI host has just unpacked Chromium and built a Docker image.
+        # Like the scheduler, wait for real PSI to settle before admission.
+        deadline = time.monotonic() + 90
+        while jobs._overloaded():
+            if time.monotonic() >= deadline:
+                self.fail("Browser test host still under pressure after 90s")
+            time.sleep(2)
+
     def test_isolated_hiring_with_script_cookie_and_scroll(self):
         from http.server import BaseHTTPRequestHandler, HTTPServer
         import threading
@@ -217,8 +226,7 @@ class BrowserRuntimeTests(unittest.TestCase):
             thread.start()
             try:
                 url = f"http://localhost:{server.server_port}/"
-                with (patch.object(base, "_ISOLATED", True), patch.object(base, "_render_http", side_effect=AssertionError),
-                      patch.object(jobs, "available_memory_mb", return_value=450)):
+                with (patch.object(base, "_ISOLATED", True), patch.object(base, "_render_http", side_effect=AssertionError)):
                     page = base.render(url, "fixture=yes", wait_ms=100, scroll=True)
             finally:
                 server.shutdown()
