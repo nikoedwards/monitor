@@ -1,68 +1,79 @@
-"""Read-only window comparison with the official public Reddit listing if available."""
+"""Verify source timestamps in a disposable process. No live updates or schedule changes."""
 import os
 os.nice(12)
-import re, time, logging, sqlite3
-from datetime import datetime, timezone, timedelta
+import time, sqlite3, logging
+from datetime import datetime, timezone
+from functools import partial
+from email.utils import parsedate_to_datetime
 from collections import Counter
-from urllib.parse import urlencode
+from server import fetchers
 from server.config import DB_PATH
-from server.connectors import collectors as c
-from server.browser_jobs import available_memory_mb
+from server.db import SCHEMA
 from server.background_pressure import _overloaded
+from server.connectors import collectors as c
 from server.relevance import marketing_payload_relevance
-
+from server.browser_jobs import available_memory_mb
 logging.disable(logging.CRITICAL)
-db=sqlite3.connect(DB_PATH.as_uri()+'?mode=ro',uri=True,timeout=1)
-db.execute("pragma query_only=1")
-db.row_factory=sqlite3.Row
-begin=datetime.fromisoformat("2026-12-23T00:45:00+00:00")
-end=datetime.fromisoformat("2026-12-23T04:07:00+00:00")
+
 def emit(*args):
     print('audit',*args,flush=True)
-def dt(s):
-    return datetime.fromisoformat(s.replace('Z','+00:00')).astimezone(timezone.utc)
-due=Counter()
-for r in db.execute("""select r.source_id,r.last_collect_at from source_brand_runs r join sources s on s.id=r.source_id join brands b on b.id=r.brand_id where s.cadence='daily' and s.status='ready'"""):
-    if r['source_id'] in ('google_news','reddit_search','meta_ads'):continue
-    if begin<=dt(r['last_collect_at'])+timedelta(days=1)<end:
-        due['in_window']+=1
-emit('daily_outstanding_in_window',due['in_window'])
-def verify():
-    if c.CREDENTIALS.get('reddit_bearer_token') or db.execute("select 1 from reddit_collection_schedule where datetime(retry_at)>datetime('now') or datetime(lease_until)>datetime('now')").fetchone():
-        emit('not_public_or_deferred')
-        return
-    scopes=[]
-    brands=[dict(x) for x in db.execute("select id,name from brands")]
-    for brand in brands:
-        for link in c.community_links(db,brand['id'],platform='reddit'):
-            sub=c._extract_subreddit(link['url'])
-            if sub and re.fullmatch('[a-zA-Z0-9_]+',sub):
-                scopes.append((brand,sub,''))
-    scopes += [(b,None,c._reddit_brand_query(b)) for b in brands]
-    stats=Counter()
-    candidates=set()
-    for b,sub,query in scopes:
-        if _overloaded() or (available_memory_mb() or 0)<195:
-            emit('pressure_deferred')
-            break
+stats=Counter()
+def parse(t):
+    try:
         try:
-            stats['attempted']+=1
-            if sub:
-                data=c._reddit_get(f'/r/{sub}/new.json',{'limit':100})
-                posts=c._reddit_listing_payloads(data,b,'',sub,'subreddit:'+sub)
-            else:
-                data=c._reddit_get('/search.json',{'q':c._reddit_search_term(query),'sort':'new','type':'link','limit':100,'t':'day'})
-                posts=c._reddit_listing_payloads(data,b,query)
-        except (c.FetchError,ValueError) as exc:
-            code=getattr(exc.__cause__,'code',None)
-            emit('official_unavailable',code if isinstance(code,int) else 'no-valid-feed')
-            break
-        stats['valid']+=1
-        for p in posts:
-            if p.get('occurred_at') and begin<=dt(p['occurred_at'])<end and marketing_payload_relevance(p,b)[0]:
-                if not db.execute("select 1 from records where source_id='reddit_search' and external_id=? limit 1",(p['external_id'],)).fetchone():
-                    candidates.add(p['external_id'])
-        time.sleep(2)
-    emit('official_checked',dict(stats),'unmatched',len(candidates))
-verify()
+            d=parsedate_to_datetime(t)
+        except (ValueError,TypeError):
+            d=datetime.fromisoformat(t.replace('Z','+00:00'))
+        if d.tzinfo is None: raise ValueError()
+        return d.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+    except (TypeError,ValueError,AttributeError,OverflowError):
+        stats['no_date']+=1
+        return None
+fetchers.parse_rss_datetime=parse
+read=sqlite3.connect(DB_PATH.as_uri()+'?mode=ro',uri=True,timeout=1)
+read.row_factory=sqlite3.Row
+read.execute('pragma query_only=1')
+read.execute('pragma cache_size=-1024')
+tmp=sqlite3.connect(':memory:')
+tmp.row_factory=sqlite3.Row
+tmp.executescript(SCHEMA)
+c.enrich_publication=partial(c.enrich_publication,allow_network=False)
+orig=c.fetch_bytes
+def rss(*a,**kw):
+    if _overloaded() or (available_memory_mb() or 0)<195:
+        emit('deferred')
+        raise SystemExit(2)
+    time.sleep(0.4)
+    kw['timeout']=10
+    stats['requests']+=1
+    data=orig(*a,**kw)
+    if b'<rss' in data[:2000]:stats['feeds']+=1
+    return data
+c.fetch_bytes=rss
+original_url=c._google_news_url
+expected={r[0] for r in read.execute("""select external_id from records indexed by idx_records_occurred where source_id='google_news' and occurred_at>='2026-12-23' and occurred_at<'2026-12-24' and datetime(created_at) between '2026-12-23 03:41:00' and '2026-12-23 03:41:59'""")}
+matched=set()
+seen=set()
+for b in read.execute('select id,name,monitoring_keywords_json from brands').fetchall():
+    brand=dict(b)
+    for days in (1,7):
+        c._google_news_url=partial(original_url,lookback_days=days)
+        for p in c.collect_google_news(tmp,brand):
+            key=p['external_id']
+            if key in seen or not marketing_payload_relevance(p,brand)[0]:continue
+            seen.add(key)
+            pub=p['occurred_at']
+            date=pub[:10]
+            t=pub[11:19]
+            scope='outside'
+            if date=='2026-12-23' and '00:45:00'<=t<'04:07:00':
+                scope='offline' if '01:00:00'<=t<'03:00:00' or '03:43:00'<=t<'03:49:00' or '04:05:00'<=t<'04:07:00' else 'adjacent'
+            if key in expected:
+                matched.add(key)
+                stats['prior_'+scope]+=1
+            if scope=='outside':continue
+            row=read.execute("select occurred_at from records where source_id='google_news' and external_id=? limit 1",(key,)).fetchone()
+            stats[scope+('_missing' if not row else '_stored')]+=1
+            if row and row[0]!=pub:stats[scope+'_time_different']+=1
+emit('source_time',dict(stats),'unverified_prior',len(expected-matched))
 emit('done')
