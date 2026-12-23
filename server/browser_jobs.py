@@ -12,12 +12,17 @@ import sys
 import threading
 import time
 
+from .background_pressure import _overloaded
 from .config import ROOT
 from .fetchers import FetchError
 
 logger = logging.getLogger(__name__)
 BROWSER_SLOT = threading.Lock()
 _COOLDOWN: dict[str, float] = {}
+
+
+class BrowserDeferred(FetchError):
+    """The browser was busy or hit a resource limit, not a source-site failure."""
 
 
 def meta_retry_interval(status, error, normal_interval):
@@ -67,12 +72,37 @@ def process_group_rss_mb(pid: int) -> int:
     return total // 1048576
 
 
+def _child_groups(pid: int) -> set[int]:
+    """Find detached Chromium groups while their parent worker is still alive."""
+    children = {}
+    for entry in Path('/proc').glob('[0-9]*/stat'):
+        try:
+            fields = entry.read_text().rsplit(')', 1)[1].split()
+            children.setdefault(int(fields[1]), []).append((int(entry.parent.name), int(fields[2])))
+        except (OSError, ValueError, IndexError):
+            continue
+    groups = set()
+    pending = [pid]
+    while pending:
+        for child, group in children.pop(pending.pop(), []):
+            pending.append(child)
+            if child == group:
+                groups.add(group)
+    return groups
+
+
 def kill_process_tree(process: subprocess.Popen) -> None:
     try:
         if os.name == 'nt':
             subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
                            capture_output=True, timeout=5)
         else:
+            if sys.platform == 'linux' and process.poll() is None:
+                for group in _child_groups(process.pid):
+                    try:
+                        os.killpg(group, signal.SIGKILL)
+                    except OSError:
+                        pass
             os.killpg(process.pid, signal.SIGKILL)
     except (OSError, subprocess.TimeoutExpired):
         try:
@@ -83,10 +113,10 @@ def kill_process_tree(process: subprocess.Popen) -> None:
 
 def run_browser_job(kind: str, payload: dict) -> dict:
     """One job, a hard wall-clock deadline, resource guard and failure backoff."""
-    if kind not in {'meta_ads', 'instagram'}:
+    if kind not in {'meta_ads', 'instagram', 'hiring'}:
         raise ValueError('Unknown browser collector')
     if not BROWSER_SLOT.acquire(blocking=False):
-        raise FetchError('Browser collector busy; retry later')
+        raise BrowserDeferred('Browser collector busy; retry later')
     started = time.monotonic()
     process = None
     peak = 0
@@ -94,21 +124,25 @@ def run_browser_job(kind: str, payload: dict) -> dict:
     resource_failure = False
     try:
         if cooling_down:
-            raise FetchError('Browser collector cooling down after a resource failure; retry later')
+            raise BrowserDeferred('Browser collector cooling down after a resource failure; retry later')
         available = available_memory_mb()
         minimum = _setting('MONITOR_COLLECTOR_MIN_AVAILABLE_MB', 384)
         if available is not None and available < minimum:
-            raise FetchError(f'Browser collector deferred: available memory {available} MiB < {minimum} MiB')
+            raise BrowserDeferred(f'Browser collector deferred: available memory {available} MiB < {minimum} MiB')
+        constrained = available is not None and available < 1024
+        if constrained and _overloaded():
+            raise BrowserDeferred('Browser collector deferred: I/O or memory pressure')
         timeout = _setting('MONITOR_COLLECTOR_TIMEOUT_SECONDS', 90)
         budget = _setting('MONITOR_COLLECTOR_MAX_RSS_MB', 320)
         reserve = _setting('MONITOR_COLLECTOR_RESERVE_MB', 160)
         request = json.dumps({'kind': kind, 'payload': payload, 'timeout': timeout,
-                              'constrained': available is not None and available < 1024})
+                              'constrained': constrained})
         logger.warning('Browser collector start kind=%s available_mb=%s timeout=%s', kind, available, timeout)
         process = subprocess.Popen([sys.executable, '-m', 'server.collector_worker'], cwd=ROOT,
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    start_new_session=os.name != 'nt')
         first = True
+        pressure_since = None
         deadline = time.monotonic() + timeout
         while True:
             reason = ''
@@ -123,9 +157,19 @@ def run_browser_job(kind: str, payload: dict) -> dict:
                     reason = f'Browser collector stopped: memory reserve below {reserve} MiB'
                 elif peak > budget:
                     reason = f'Browser collector stopped: process group RSS {peak} MiB > {budget} MiB'
+                elif constrained and _overloaded():
+                    # A cold launch may briefly fault in browser code. Sustained
+                    # stalls mean the working set is being evicted repeatedly.
+                    if pressure_since is None:
+                        pressure_since = time.monotonic()
+                    elif time.monotonic() - pressure_since >= 2:
+                        reason = 'Browser collector stopped: sustained I/O or memory pressure'
+                else:
+                    pressure_since = None
             if reason:
                 resource_failure = True
-                raise FetchError(reason)
+                logger.warning('%s kind=%s', reason, kind)
+                raise BrowserDeferred(reason)
             try:
                 stdout, stderr = process.communicate(request.encode() if first else None,
                                                       timeout=min(0.5, remaining))
@@ -134,6 +178,8 @@ def run_browser_job(kind: str, payload: dict) -> dict:
                 first = False
         if process.returncode:
             resource_failure = process.returncode < 0
+            if resource_failure:
+                raise BrowserDeferred('Browser collector was interrupted; retry later')
             raise FetchError(f'Browser collector worker exited with code {process.returncode}')
         try:
             result = json.loads(stdout)

@@ -23,6 +23,31 @@ class BrowserJobTests(unittest.TestCase):
         })
         self.env.start()
         self.addCleanup(self.env.stop)
+        pressure = patch.object(jobs, "_overloaded", return_value=False)
+        self.pressure = pressure.start()
+        self.addCleanup(pressure.stop)
+
+    def test_pressure_before_and_during_hiring_job(self):
+        self.pressure.return_value = True
+        with patch.object(jobs, "available_memory_mb", return_value=450), patch.object(jobs.subprocess, "Popen") as launch:
+            with self.assertRaises(jobs.BrowserDeferred):
+                jobs.run_browser_job("hiring", {})
+            launch.assert_not_called()
+        process = self.fake_process()
+        process.communicate.side_effect = [subprocess.TimeoutExpired("worker", .5), (b"", b"")]
+        self.pressure.side_effect = [False, True, True]
+        clock = iter([0, 0, 0, 0, 3, 3])
+        with (patch.dict(os.environ, {"MONITOR_COLLECTOR_TIMEOUT_SECONDS": "90"}),
+              patch.object(jobs.time, "monotonic", side_effect=lambda: next(clock, 3)),
+              patch.object(jobs, "available_memory_mb", return_value=450),
+              patch.object(jobs, "process_group_rss_mb", return_value=100),
+              patch.object(jobs.subprocess, "Popen", return_value=process),
+              patch.object(jobs, "kill_process_tree") as kill):
+            with self.assertRaisesRegex(jobs.BrowserDeferred, "sustained"):
+                jobs.run_browser_job("hiring", {"cookie_header": "test_session=private"})
+            kill.assert_called_once_with(process)
+            self.assertIn("hiring", jobs._COOLDOWN)
+            self.assertFalse(jobs.BROWSER_SLOT.locked())
 
     def test_low_memory_does_not_launch_and_releases_slot(self):
         with patch.object(jobs, "available_memory_mb", return_value=120), patch.object(jobs.subprocess, "Popen") as launch:
@@ -99,7 +124,7 @@ class BrowserJobTests(unittest.TestCase):
             child_code = "import time; time.sleep(60)"
             worker_code = (
                 "import subprocess,sys,time; "
-                f"p=subprocess.Popen([sys.executable,'-c',{child_code!r}]); "
+                f"p=subprocess.Popen([sys.executable,'-c',{child_code!r}], start_new_session=True); "
                 f"open({str(marker)!r},'w').write(str(p.pid)); "
                 "time.sleep(60)"
             )
@@ -172,6 +197,47 @@ class MetaBrowserBudgetTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("MONITOR_TEST_BROWSER_RUNTIME") == "1", "Opt-in production Chromium runtime")
 class BrowserRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        # The CI host has just unpacked Chromium and built a Docker image.
+        # Like the scheduler, wait for real PSI to settle before admission.
+        deadline = time.monotonic() + 90
+        while jobs._overloaded():
+            if time.monotonic() >= deadline:
+                self.fail("Browser test host still under pressure after 90s")
+            time.sleep(2)
+
+    def test_isolated_hiring_with_script_cookie_and_scroll(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+        from server.connectors.hiring import base
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200 if self.headers.get("Cookie") == "fixture=yes" else 403)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"""<title>Example</title><meta property="og:title" content="Hiring">
+                    <body style="height:5000px">Jobs<script>onscroll=()=>{
+                    document.body.innerHTML='<a href="/jobs/view/123">Engineer</a>'}</script>""")
+
+        jobs._COOLDOWN.clear()
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                url = f"http://localhost:{server.server_port}/"
+                with (patch.object(base, "_ISOLATED", True), patch.object(base, "_render_http", side_effect=AssertionError)):
+                    page = base.render(url, "fixture=yes", wait_ms=100, scroll=True)
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(page.http_status, 200)
+        self.assertEqual(page.title, "Example")
+        self.assertEqual(page.meta["og:title"], "Hiring")
+        self.assertIn("/jobs/view/123", page.anchors)
+        self.assertIn("Engineer", page.text)
+        self.assertEqual(page.final_url, url)
+
     def test_instagram_worker_finishes_with_real_chromium_and_resource_guard(self):
         original_popen = subprocess.Popen
         # Serve deterministic public-profile fixtures inside the real browser.

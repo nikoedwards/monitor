@@ -11,16 +11,19 @@ than raising. The runner keeps going and records the status per row.
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import urlparse
 
+from ...browser_jobs import BrowserDeferred, chromium_args, run_browser_job
 from ...fetchers import FetchError, fetch_page
 from ...util import extract_visible_text
 
 # Lazily-probed Playwright availability (mirrors server/snapshot.py).
 _PLAYWRIGHT_AVAILABLE: bool | None = None
+_ISOLATED = os.getenv("MONITOR_CAPTURE_ISOLATED", "0").strip().lower() in {"1", "true", "yes"}
 
 
 @dataclass
@@ -56,7 +59,8 @@ def _cookies_for(cookie_header: str, url: str) -> list[dict]:
     return cookies
 
 
-def _render_playwright(url: str, cookie_header: str, wait_ms: int, scroll: bool = False) -> RenderResult | None:
+def _render_playwright(url: str, cookie_header: str, wait_ms: int, scroll: bool = False,
+                       *, constrained: bool = False) -> RenderResult | None:
     global _PLAYWRIGHT_AVAILABLE
     if _PLAYWRIGHT_AVAILABLE is False:
         return None
@@ -76,7 +80,12 @@ def _render_playwright(url: str, cookie_header: str, wait_ms: int, scroll: bool 
             # each browser attempt bounded and always close every resource in
             # the finally block below so repeated scheduled runs cannot leak
             # Chromium processes/threads until the container is exhausted.
-            browser = pw.chromium.launch(headless=True, timeout=20000)
+            options = {}
+            if constrained:
+                options["args"] = chromium_args(True) + [
+                    "--enable-low-end-device-mode", "--num-raster-threads=1", "--disk-cache-size=8388608",
+                ]
+            browser = pw.chromium.launch(headless=True, timeout=20000, **options)
             context = browser.new_context(
                 viewport={"width": 1440, "height": 1600},
                 user_agent=(
@@ -84,6 +93,12 @@ def _render_playwright(url: str, cookie_header: str, wait_ms: int, scroll: bool 
                     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
                 ),
             )
+            if constrained:
+                # Keep dynamic content, including late requests from scrolling.
+                context.route("**/*", lambda route: (
+                    route.abort() if route.request.resource_type in {"image", "media", "font"}
+                    else route.continue_()
+                ))
             cookies = _cookies_for(cookie_header, url)
             if cookies:
                 try:
@@ -159,9 +174,22 @@ def _render_http(url: str) -> RenderResult:
 def render(url: str, cookie_header: str = "", wait_ms: int = 2500, scroll: bool = False) -> RenderResult:
     """Render a page with cookies via Playwright, falling back to a plain HTTP GET.
 
-    Never raises: a failed render returns a RenderResult with status error/blocked.
+    Source errors return a RenderResult. BrowserDeferred leaves scheduled work due.
     """
-    pw = _render_playwright(url, cookie_header, wait_ms, scroll=scroll)
+    if _ISOLATED:
+        # The cookie travels only on the worker's stdin, never argv or logs.
+        try:
+            data = run_browser_job("hiring", {
+                "url": url, "cookie_header": cookie_header, "wait_ms": wait_ms, "scroll": scroll,
+            }).get("page")
+            pw = RenderResult(**data) if data else None
+        except BrowserDeferred as exc:
+            # A logged-out or incomplete listing must not close existing jobs.
+            raise BrowserDeferred("浏览器繁忙或服务器资源紧张，稍后重试。") from exc
+        except (FetchError, OSError, TypeError, ValueError):
+            pw = None
+    else:
+        pw = _render_playwright(url, cookie_header, wait_ms, scroll=scroll)
     if pw is not None and pw.status == "ok" and (pw.html or pw.text):
         return pw
     http = _render_http(url)
