@@ -315,6 +315,20 @@ class HiringPeopleTests(unittest.TestCase):
         self.assertEqual(len(filtered["activities"]), 1)
         self.assertEqual(filtered["activities"][0]["url"], "https://www.linkedin.com/feed/update/urn:li:activity:2")
 
+    def test_deferred_browser_keeps_public_fallback_and_retries_unverified_person(self):
+        from server.browser_jobs import BrowserDeferred
+        profile = create_employee(LinkedInProfileIn(
+            brand_id="brand-1", profile_url="https://www.linkedin.com/in/ada-example/",
+        ), self.conn)
+        with (patch("server.connectors.hiring.linkedin.render", side_effect=BrowserDeferred("busy")),
+              patch("server.connectors.hiring.runner.public_capture") as public):
+            public.return_value = (None, [])
+            run_linkedin_people_collection(self.conn, {"id": "brand-1"})
+            self.assertIsNone(employee_history(profile["id"], self.conn)["profile"]["last_attempt_at"])
+            public.return_value = (ProfileSnapshot(name="Ada Example", title="Director", is_active=True), [])
+            run_linkedin_people_collection(self.conn, {"id": "brand-1"})
+            self.assertEqual(employee_history(profile["id"], self.conn)["profile"]["snapshot_count"], 1)
+
     def test_public_collection_through_real_provider_and_blocked_retries(self):
         url = "https://www.linkedin.com/in/ada-example/"
         profile = create_employee(LinkedInProfileIn(brand_id="brand-1", profile_url=url), self.conn)

@@ -14,6 +14,7 @@ import re
 import sqlite3
 from urllib.parse import urlparse
 
+from ...browser_jobs import BrowserDeferred
 from ...util import canonical_url, clean_text, new_id, today, utc_now
 from . import pick_people_provider, pick_provider
 from .ashby import listed_jobs
@@ -506,6 +507,8 @@ def run_hiring_collection(conn: sqlite3.Connection, brand: dict, link_id: str | 
         link_params,
     ).fetchall()
 
+    deferred_links = set()
+    prior_collection = {row["id"]: row["last_collect_at"] for row in links}
     for row in links:
         link = dict(row)
         if _uses_browser_worker(link):
@@ -518,6 +521,11 @@ def run_hiring_collection(conn: sqlite3.Connection, brand: dict, link_id: str | 
         summary["links"] += 1
         try:
             refs = listed_jobs(link) if is_board else provider.expand(conn, link)
+        except BrowserDeferred as exc:
+            deferred_links.add(link["id"])
+            conn.execute("UPDATE links SET last_status='partial', last_error=? WHERE id=?", (str(exc), link["id"]))
+            summary["errors"] += 1
+            continue
         except Exception as exc:  # noqa: BLE001
             conn.execute(
                 "UPDATE links SET last_status = ?, last_error = ?, last_collect_at = ?, updated_at = ? WHERE id = ?",
@@ -578,6 +586,8 @@ def run_hiring_collection(conn: sqlite3.Connection, brand: dict, link_id: str | 
 
     for row in postings:
         posting = dict(row)
+        if posting.get("link_id") in deferred_links:
+            continue
         source_link = conn.execute(
             "SELECT config_json, platform, url FROM links WHERE id = ?",
             (posting.get("link_id"),),
@@ -589,6 +599,14 @@ def run_hiring_collection(conn: sqlite3.Connection, brand: dict, link_id: str | 
             continue
         try:
             snap = provider.fetch(conn, posting)
+        except BrowserDeferred as exc:
+            source_id = posting.get("link_id")
+            if source_id in prior_collection:
+                deferred_links.add(source_id)
+                conn.execute("UPDATE links SET last_collect_at=?, last_status='partial', last_error=? WHERE id=?",
+                             (prior_collection[source_id], str(exc), source_id))
+            summary["errors"] += 1
+            continue
         except Exception as exc:  # noqa: BLE001
             conn.execute(
                 "UPDATE job_postings SET last_status = 'error', last_error = ?, last_seen = ?, updated_at = ? WHERE id = ?",
@@ -871,6 +889,11 @@ def discover_linkedin_people_candidates(
             continue
         try:
             refs = provider.expand_profiles(conn, link)
+        except BrowserDeferred as exc:
+            conn.execute("UPDATE links SET last_status='partial', last_error=? WHERE id=?", (str(exc), link["id"]))
+            summary["errors"] += 1
+            summary["error_messages"].append(str(exc))
+            continue
         except Exception as exc:  # noqa: BLE001
             conn.execute(
                 "UPDATE links SET last_status = ?, last_error = ?, last_collect_at = ?, updated_at = ? WHERE id = ?",
@@ -949,11 +972,17 @@ def _collect_monitored_people(conn: sqlite3.Connection, brand_id: str, discovery
             profile = dict(row)
             activities = []
             identity = None
+            deferred = False
             try:
                 snapshot = provider.fetch_profile(conn, profile)
                 if snapshot.status not in ("blocked", "error"):
                     identity = snapshot
                     activities = provider.fetch_activities(conn, profile)
+            except BrowserDeferred as exc:
+                # Keep the existing public evidence fallback available. A
+                # resource refusal alone must not consume today's attempt.
+                deferred = True
+                snapshot = ProfileSnapshot(status="error", error=str(exc))
             except PeopleAccessBlocked as exc:
                 snapshot = ProfileSnapshot(status="blocked", error=str(exc))
             except Exception as exc:
@@ -969,6 +998,10 @@ def _collect_monitored_people(conn: sqlite3.Connection, brand_id: str, discovery
                 if recovered:
                     snapshot = recovered
                     activities.extend(posts)
+            if deferred and snapshot.status == "error":
+                summary["errors"] += 1
+                summary["error_messages"].append(snapshot.error)
+                continue
 
             # Network requests finish before taking a write lock. Roll back the
             # whole person's attempt if either the snapshot or post write fails.

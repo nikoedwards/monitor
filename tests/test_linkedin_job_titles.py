@@ -52,6 +52,33 @@ class LinkedInJobTitleTests(unittest.TestCase):
         reopened = list_postings("brand", status="open", conn=self.conn)["postings"][0]
         self.assertIsNone(reopened["closed_at"])
 
+    def test_resource_deferral_preserves_jobs_and_does_not_consume_daily_run(self):
+        from server import browser_jobs
+        from server.connectors.hiring import base
+        source = "https://www.linkedin.com/company/example/jobs/"
+        self.conn.execute(
+            "INSERT INTO links (id, brand_id, dimension, channel, platform, url, status, created_at, updated_at) "
+            "VALUES ('link', 'brand', 'hiring', 'linkedin', 'linkedin', ?, 'active', '', '')", (source,)
+        )
+        listing = {"page": {"html": "<body>Jobs</body>", "anchors": [self.url], "final_url": source}}
+        job = {"page": {"title": "Engineer", "text": "About the job", "final_url": self.url}}
+        with (patch.object(base, "_ISOLATED", True), patch.object(base, "_render_http") as fallback,
+              patch.object(base, "run_browser_job") as worker):
+            worker.side_effect = [listing, job]
+            run_hiring_collection(self.conn, self.brand)
+            self.conn.execute("UPDATE links SET last_collect_at='2025-01-01'")
+            for prefix in ([], [listing]):
+                worker.side_effect = prefix + [browser_jobs.BrowserDeferred("busy")]
+                result = run_hiring_collection(self.conn, self.brand)
+                self.assertEqual(result["errors"], 1)
+                self.assertEqual(result["closed"], 0)
+                self.assertEqual(tuple(self.conn.execute("SELECT title, status FROM job_postings").fetchone()),
+                                 ("Engineer", "open"))
+                self.assertEqual(self.conn.execute("SELECT last_collect_at FROM links").fetchone()[0], "2025-01-01")
+            fallback.assert_not_called()
+            worker.side_effect = [listing, job]
+            self.assertEqual(run_hiring_collection(self.conn, self.brand)["captured"], 1)
+
     def test_browser_capture_skips_bad_items_and_rejects_redirected_source(self):
         payload = dict(platform="linkedin", source_url=self.url, jobs=[
             {"title": "Log In or Sign Up", "url": self.url, "is_open": True},
